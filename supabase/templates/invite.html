@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>You're invited to Workout Tracker</title>
+</head>
+<body style="margin:0;padding:0;background-color:#121110;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#121110;">
+  <tr>
+    <td align="center" style="padding:32px 16px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:480px;background-color:#1d1a17;border:1px solid #3a2a20;border-radius:6px;">
+        <tr>
+          <td style="padding:24px 28px 0 28px;font-family:Helvetica,Arial,sans-serif;font-size:13px;font-weight:bold;letter-spacing:2px;text-transform:uppercase;color:#ff5a1f;">
+            Workout Tracker
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:16px 28px 0 28px;font-family:Helvetica,Arial,sans-serif;font-size:22px;line-height:28px;font-weight:bold;color:#f5f1ea;">
+            {{ if .Data.coach_name }}{{ .Data.coach_name }} invited you to train on Workout Tracker{{ else }}You're invited to Workout Tracker{{ end }}
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:12px 28px 0 28px;font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:22px;color:#d9d3c9;">
+            {{ if .Data.coach_name }}{{ .Data.coach_name }} wants to coach you.{{ else }}A coach wants to train you.{{ end }} They'll build your workouts and follow your logs in the app.<br><br>Tap the button, choose a password, then accept the invite.
+          </td>
+        </tr>
+        <tr>
+          <td align="left" style="padding:24px 28px 8px 28px;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td style="border-radius:4px;background-color:#ff5a1f;">
+                  <a href="{{ .ConfirmationURL }}" target="_blank" style="display:inline-block;padding:12px 24px;font-family:Helvetica,Arial,sans-serif;font-size:15px;font-weight:bold;color:#121110;text-decoration:none;border-radius:4px;">Accept invite</a>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:16px 28px 0 28px;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#948f86;">
+            If the button doesn't work, copy this link into your browser:<br>
+            <a href="{{ .ConfirmationURL }}" style="color:#ff5a1f;word-break:break-all;">{{ .ConfirmationURL }}</a>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:20px 28px 24px 28px;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#948f86;">
+            This invite link works once and expires after a while. If it has expired, ask your coach to send a new invite. Not expecting this? You can ignore this email.
+          </td>
+        </tr>
+      </table>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:480px;">
+        <tr>
+          <td style="padding:16px 28px;font-family:Helvetica,Arial,sans-serif;font-size:11px;line-height:16px;color:#6b6560;text-align:center;">
+            Sent by Workout Tracker to {{ .Email }}.
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>

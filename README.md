@@ -149,10 +149,13 @@ they picked *Sign in as an Athlete* (a coach who doesn't train with the app
 never sees onboarding). Picking *Sign in as a Coach* on an account without
 `is_coach` shows "This account isn't set up as a coach yet".
 
-**Invite flow.**
-1. The athlete signs up and opens the app once (so a `public.users` row exists).
-2. Coaching → **Athletes** → *Invite an athlete* → their email.
-3. Athlete → **Account** → *Coach* card → **Accept** (or Decline).
+**Invite flow.** (Needs `2026-12-coach-invites.sql` and the
+`invite-athlete` function — see *Coach email invites & training mode*.)
+1. Coaching → **Athletes** → *Invite an athlete* → their email. No account
+   needed: someone new gets a "Coach X invited you to Workout Tracker" email.
+2. They tap the link → **Set your password** → "Coach X invited you" →
+   **Accept** (or Decline). An athlete who already has an account sees the
+   same screen when they open the app (AI-trainer users: Account → *Coach*).
 4. Coach taps the athlete → their calendar. Tap an empty day to **assign a
    workout** (WorkoutBuilder: shared library or the coach's own custom
    exercises, strength or cardio/intervals), or a workout to see the
@@ -162,8 +165,8 @@ never sees onboarding). Picking *Sign in as a Coach* on an account without
    `workouts.created_by`, so the athlete can log them but not edit them.
    Re-saving a workout with no logged sets replaces it (new rows); once sets
    are logged, existing exercises stay (targets can change, new ones can be
-   added). Athletes with an active coach skip onboarding and get no AI
-   "generate next week".
+   added). Coached athletes never see AI onboarding or "generate next week",
+   and `generate-program` refuses them server-side.
 5. Either side can end it (coach: *End* on the athlete; athlete: *End
    coaching*). Access to workouts, logs **and** demo media stops immediately.
    A coach can re-invite an ended athlete; they must accept again.
@@ -224,6 +227,102 @@ rollback;
 - [ ] In the app: end the relationship as C, reopen the workout → demos gone;
       a previously copied signed URL keeps working until it expires (≤1 h).
 
+### Coach email invites & training mode
+
+**What happens**
+- *Coach invites an email* → `invite-athlete` Edge Function. Existing,
+  confirmed account → pending invite (no email; they see it in the app).
+  No account → Supabase **Invite user** email (template
+  `supabase/templates/invite.html`), a minimal `public.users` row
+  (`training_mode = 'coached'`) and a pending invite. Invited but never
+  finished → the email is re-sent. 25 invites per coach per 24 h.
+- *Invited athlete* taps the link → lands on `APP_URL/?invite=1` signed in →
+  **Set your password** → "Coach X invited you" → Accept → their coach's
+  calendar. They never see AI onboarding, generate buttons or AI copy.
+- *Self sign-up* → "How do you want to train?": **Use the AI trainer**
+  (saves `training_mode = 'ai'`, then onboarding) or **I have a coach**
+  (shows "Ask your coach to invite <email>"; nothing is saved). No AI call
+  happens before they choose the AI trainer.
+- *Coach link ends* → "You're not connected to a coach": wait for an invite
+  or explicitly switch to the AI trainer (refused while a coach is active).
+- *Coaches* only choose a training mode if they open the Training side.
+- `generate-program` checks, before calling Anthropic, that the caller has
+  `training_mode = 'ai'` and no active coach (else **403**), and allows
+  10 program generations + 30 substitution proposals per user per 24 h
+  (else **429**). A request that passes the check uses a slot even if
+  Anthropic then fails.
+
+Existing users are back-filled: active coach → `coached`; pending invite
+and no workouts of their own → `coached`; any workout they built themselves
+→ `ai`; everyone else chooses on next sign-in. Training mode can't be
+changed with a plain `update users` from the app (a trigger ignores it) —
+only through `choose_training_mode()`. To fix one by hand in the SQL editor:
+`update public.users set training_mode = 'ai' where id = '<uuid>';`
+
+**Deploy (in this order)**
+1. SQL editor: run `supabase/2026-12-coach-invites.sql`.
+2. Secrets: `supabase secrets set APP_URL=https://<your app origin>`
+   (where invite links land; no trailing slash). Optional:
+   `supabase secrets set ALLOWED_ORIGINS=http://localhost:5173,https://<app>`
+   — used only when `APP_URL` is unset (the request's Origin, if listed).
+   With neither, invite links go to the project's Site URL.
+3. `supabase functions deploy invite-athlete` and
+   `supabase functions deploy generate-program` (the credit check needs
+   step 1 first — without it `generate-program` answers 503).
+4. Dashboard → **Authentication → URL Configuration**: Site URL = your app
+   origin; Redirect URLs include `<APP_URL>/?invite=1`, `<APP_URL>/` (password
+   reset) and `http://localhost:5173/**` for dev. A redirect that isn't
+   listed silently falls back to the Site URL.
+5. Email templates + custom SMTP — see **Email sending** below. Invite emails
+   only work once SMTP is set up (the built-in sender only delivers to your
+   project's team members).
+
+**Test SQL locally** (throwaway Postgres 15+, never a real project):
+`PGHOST=… PGUSER=postgres scripts/test-sql.sh` applies every migration in
+the order above to a fresh database with a stand-in `auth` schema and runs
+`supabase/tests/coach-invites.test.sql` (backfill, training-mode guard,
+AI cap, new-user invite path, invite rate limit, account-deletion cascade).
+
+The app keeps working before the deploy: without the migration everyone
+behaves as before (AI trainer); without the function, invites fall back to
+existing accounts only.
+
+### Email sending
+
+Right now auth emails (confirm sign-up, reset password, invites) come from
+Supabase's built-in sender: a Supabase address, a few emails per hour, and
+only to members of your Supabase team — fine for testing, not for users. To
+send them **from Workout Tracker**:
+
+1. **Custom SMTP** — e.g. [Resend](https://resend.com) with a domain you own:
+   add the domain in Resend and create the DNS records it shows (SPF / DKIM,
+   optionally DMARC) at your DNS provider; wait until it says *Verified*;
+   create an API key.
+2. Dashboard → **Authentication → Emails → SMTP Settings** → enable custom
+   SMTP: host `smtp.resend.com`, port `465`, username `resend`, password =
+   the Resend API key, sender email `no-reply@<your domain>`, sender name
+   `Workout Tracker`.
+3. Dashboard → **Authentication → Rate Limits**: raise *emails per hour*
+   (only editable once custom SMTP is on; 30 is the default).
+4. **Templates.** `supabase/templates/*.html` are branded versions of the
+   confirmation, invite, recovery, magic-link and email-change emails
+   (subjects in `supabase/config.toml`). `config.toml` only applies to local
+   `supabase start`; for the hosted project either paste each file into
+   Dashboard → **Authentication → Email Templates** (subject + *Source*), or
+   push them all:
+   ```bash
+   SUPABASE_ACCESS_TOKEN=<personal access token> PROJECT_REF=yevcoowbywijhlrhejun \
+     scripts/push-email-templates.sh
+   ```
+   The script PATCHes `https://api.supabase.com/v1/projects/$PROJECT_REF/config/auth`
+   with `mailer_subjects_*` / `mailer_templates_*_content`. Those field names
+   are from the Management API docs as I know them — if it returns 400,
+   compare with `GET …/config/auth` and adjust. The invite subject uses
+   `{{ .Data.coach_name }}` with an `{{ if }}` fallback; if your project
+   shows the raw braces in subjects, replace it with a plain subject.
+5. Send yourself an invite and a password reset to check sender, links and
+   spam placement.
+
 ### Day 2 — AI program generation (Edge Function)
 
 The Anthropic API key must live as a **Supabase secret**, never in `.env` or the Vite bundle.
@@ -250,7 +349,7 @@ supabase functions deploy generate-program
 The function rejects requests that aren't from a signed-in user (401).
 Optionally override the model with `supabase secrets set ANTHROPIC_MODEL=<model id>`.
 
-4. Restart `npm run dev` and open the app. With no `scheduled_workouts` for your user, the onboarding form appears, calls the Edge Function, and writes **week 1** into `workouts` / `scheduled_workouts` / `workout_exercises`. Later weeks are generated adaptively from logs (RPE, completion, pain flags) via **Generate next week** on the calendar.
+4. Restart `npm run dev` and open the app. After **Use the AI trainer** (new accounts choose between that and *I have a coach*), the onboarding form appears, calls the Edge Function, and writes **week 1** into `workouts` / `scheduled_workouts` / `workout_exercises`. Later weeks are generated adaptively from logs (RPE, completion, pain flags) via **Generate next week** on the calendar.
 
 ### Account deletion & App Store
 
@@ -272,7 +371,7 @@ bucket, then hard-deletes the auth user; the database rows go with it.
 **What gets deleted:** profile, program/workouts, scheduled days, logs and
 splits, exercise notes, coach links (both sides), leaderboard memberships
 (and groups left with no other member), templates, the coach's demo media
-rows and files, and media other coaches attached to the user's own workouts.
+rows and files, and media other coaches attached to the user's own workouts, plus their AI-generation and invite logs.
 **Kept, de-identified:** a coach's custom exercises still used in someone
 else's workout or template stay (owner cleared) so that history keeps its
 names — they then appear in everyone's exercise library; unused ones are

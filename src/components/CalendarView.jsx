@@ -40,6 +40,10 @@ export default function CalendarView({
   /** Small line above the title (coach view: the athlete's name). */
   eyebrow,
   hint,
+  /** Optional card under the header (e.g. "You're not connected to a coach"). */
+  notice = null,
+  /** Text for an empty upcoming list (default: "No workouts in this window."). */
+  emptyMessage,
 }) {
   const todayKey = getTodayKey()
   const [localMonth, setLocalMonth] = useState(() => {
@@ -80,6 +84,8 @@ export default function CalendarView({
         </h1>
         {hint ? <p className="mt-2 text-sm text-muted">{hint}</p> : null}
       </header>
+
+      {notice}
 
       <TodayCard
         scheduled={sorted}
@@ -135,7 +141,7 @@ export default function CalendarView({
           <li className="text-sm text-muted">
             {canAssign
               ? 'No workouts yet. Tap a day to assign one.'
-              : 'No workouts in this window.'}
+              : emptyMessage || 'No workouts in this window.'}
           </li>
         ) : null}
         {upcoming.map((sw) => {

@@ -39,25 +39,58 @@ export async function listMyCoachLinks() {
   return data ?? []
 }
 
-/** Coach invites an existing account by email. Returns the link id. */
+/**
+ * Coach invites an athlete by email — with or without an account — through
+ * the invite-athlete Edge Function (emails people who aren't signed up yet).
+ * Resolves to { status: 'linked_existing' | 'invited_new' | 'resent',
+ * email, link_id, link_status }. Falls back to the invite_athlete_by_email
+ * RPC (existing accounts only) while the function isn't deployed.
+ */
 export async function inviteAthleteByEmail(email) {
   const client = assertSupabase()
-  const clean = (email || '').trim()
+  const clean = (email || '').trim().toLowerCase()
   if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
     throw new Error('Enter a valid email address.')
   }
+
+  const { data, error } = await client.functions.invoke('invite-athlete', {
+    body: { email: clean },
+  })
+  if (!error) {
+    if (data?.error) throw new Error(String(data.error))
+    return data
+  }
+
+  const status = error.context?.status
+  let payload = null
+  try {
+    payload = await error.context?.json?.()
+  } catch {
+    // ignore body parse failures
+  }
+  // Function not deployed yet → old behaviour (existing accounts only).
+  if (status === 404 && !payload?.error) {
+    return inviteExistingAccountByRpc(client, clean)
+  }
+  console.error('invite-athlete failed:', error)
+  throw new Error(
+    typeof payload?.error === 'string' ? payload.error : 'Could not send invite — try again',
+  )
+}
+
+async function inviteExistingAccountByRpc(client, email) {
   const { data, error } = await client.rpc('invite_athlete_by_email', {
-    p_email: clean,
+    p_email: email,
   })
   if (error) {
     if (/no account with that email/i.test(error.message || '')) {
       throw new Error(
-        'No account with that email yet. Ask them to sign up and open the app once, then invite again.',
+        'No account with that email yet, and email invites aren’t set up (deploy the invite-athlete function). Ask them to sign up first.',
       )
     }
     throw friendly(error, 'Could not send invite')
   }
-  return data
+  return { status: 'linked_existing', email, link_id: data, link_status: 'pending' }
 }
 
 /** Athlete accepts (true) or declines (false) a pending invite. */

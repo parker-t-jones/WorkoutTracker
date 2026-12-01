@@ -26,6 +26,8 @@ export default function AccountView({
   onCoachLinksChange,
   isCoach = false,
   onAccountDeleted,
+  /** Hidden for coached athletes: proposals come from the AI trainer. */
+  showProposals = true,
 }) {
   const [pendingCount, setPendingCount] = useState(null)
   const [theme, setTheme] = useState(() => resolveTheme())
@@ -192,27 +194,29 @@ export default function AccountView({
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={onOpenProposals}
-        className="mt-4 flex w-full items-center justify-between rounded border border-orange-dim/40 bg-surface px-4 py-3 text-left hover:border-orange"
-      >
-        <div>
-          <div className="text-sm font-medium text-ink">
-            Substitution proposals
+      {showProposals ? (
+        <button
+          type="button"
+          onClick={onOpenProposals}
+          className="mt-4 flex w-full items-center justify-between rounded border border-orange-dim/40 bg-surface px-4 py-3 text-left hover:border-orange"
+        >
+          <div>
+            <div className="text-sm font-medium text-ink">
+              Substitution proposals
+            </div>
+            <div className="mt-0.5 text-xs text-muted">
+              Review AI suggestions before they enter the live library
+            </div>
           </div>
-          <div className="mt-0.5 text-xs text-muted">
-            Review AI suggestions before they enter the live library
-          </div>
-        </div>
-        {pendingCount != null && pendingCount > 0 ? (
-          <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">
-            {pendingCount}
-          </span>
-        ) : (
-          <span className="text-sm text-muted">→</span>
-        )}
-      </button>
+          {pendingCount != null && pendingCount > 0 ? (
+            <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">
+              {pendingCount}
+            </span>
+          ) : (
+            <span className="text-sm text-muted">→</span>
+          )}
+        </button>
+      ) : null}
 
       <button
         type="button"

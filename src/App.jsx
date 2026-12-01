@@ -15,9 +15,23 @@ import WeekAdaptationSummary from './components/WeekAdaptationSummary'
 import ProposedSubstitutionsView from './components/ProposedSubstitutionsView'
 import AthletesView from './components/AthletesView'
 import ModeSwitcher from './components/ModeSwitcher'
+import {
+  CoachInviteScreen,
+  NoCoachNotice,
+  TrainingChoice,
+} from './components/TrainingGate'
 import { DemoChip, HowToDoIt } from './components/ExerciseDemo'
 import { useExerciseMedia } from './lib/useExerciseMedia'
-import { supabase } from './lib/supabase'
+import { supabase, authLanding } from './lib/supabase'
+import { stripInviteParams } from './lib/inviteLink'
+import { pendingInvites, trainingGate } from './lib/trainingGate'
+import {
+  chooseTrainingMode,
+  fetchTrainingMode,
+  getAwaitingCoach,
+  setAwaitingCoach,
+  updateMyName,
+} from './lib/trainingMode'
 import {
   loadProgramData,
   generateAndSaveProgram,
@@ -54,7 +68,7 @@ import {
 import { signOutDeletedAccount } from './lib/account'
 import { workoutExerciseIndex } from './lib/progress'
 import { buildScheduledProgress } from './lib/schedule'
-import { listMyCoachLinks, todayIso } from './lib/coach'
+import { listMyCoachLinks, respondToCoachInvite, todayIso } from './lib/coach'
 import { equipmentAllowedForAccess } from './lib/adapt'
 import {
   hasActiveCoach,
@@ -88,8 +102,17 @@ export default function App() {
   const [session, setSession] = useState(null)
   const [authScreenMode, setAuthScreenMode] = useState('login')
   const [passwordRecovery, setPasswordRecovery] = useState(false)
-  // Shown on the auth screen after the user deletes their account.
-  const [authNotice, setAuthNotice] = useState(null)
+  // Opened from a coach's invite email: the new account has no password yet,
+  // so "Set your password" comes first (see src/lib/inviteLink.js).
+  const [inviteSetup, setInviteSetup] = useState(
+    () => authLanding.invite && !authLanding.error,
+  )
+  // Shown on the auth screen after the user deletes their account, or when an
+  // email link (invite / reset) was expired or already used.
+  const [authNotice, setAuthNotice] = useState(() => authLanding.error)
+  const [authNoticeTone, setAuthNoticeTone] = useState(() =>
+    authLanding.error ? 'error' : 'success',
+  )
   const [loadError, setLoadError] = useState(null)
   const [needsOnboarding, setNeedsOnboarding] = useState(false)
   const [onboardingError, setOnboardingError] = useState(null)
@@ -117,6 +140,14 @@ export default function App() {
   // may edit own workouts), 'coached' (active coach — no edit controls) or
   // 'unknown' (still loading / failed to load — no edit controls either).
   const [coachStatus, setCoachStatus] = useState('unknown')
+  // users.training_mode: 'ai' | 'coached' | null (not chosen) | undefined
+  // (column missing — 2026-12-coach-invites.sql not run: behave as before).
+  const [trainingMode, setTrainingMode] = useState(undefined)
+  const [profileName, setProfileName] = useState('')
+  // This user's coach links where they are the athlete; null = failed to load.
+  const [athleteLinks, setAthleteLinks] = useState(null)
+  // Picked "I have a coach" (device-only; training_mode stays NULL).
+  const [awaitingCoach, setAwaitingCoachState] = useState(() => getAwaitingCoach())
   const [equipmentAccess, setEquipmentAccess] = useState(null)
   // Exercise library for the workout editor (loaded on first use).
   const [exerciseLibrary, setExerciseLibrary] = useState(null)
@@ -179,13 +210,16 @@ export default function App() {
     try {
       const links = await listMyCoachLinks()
       status = hasActiveCoach(links) ? 'coached' : 'self'
+      setAthleteLinks(links.filter((l) => l.role === 'athlete'))
     } catch (err) {
       // Coach RPCs not migrated → nobody can have a coach yet.
       if (/aren.t set up yet/i.test(err?.message || '')) {
         status = 'self'
+        setAthleteLinks([])
       } else {
         console.warn('[coach] could not load coach status', err)
         status = 'unknown'
+        setAthleteLinks(null)
       }
     }
     setCoachStatus(status)
@@ -195,7 +229,13 @@ export default function App() {
   /** Athlete accepted / declined / ended a coach link (Account → Coach). */
   const handleCoachLinksChange = useCallback(async () => {
     const status = await loadCoachStatus()
-    if (status === 'coached') setNeedsOnboarding(false)
+    if (status === 'coached') {
+      // Accepting a coach sets training_mode 'coached' server-side.
+      setNeedsOnboarding(false)
+      setTrainingMode((m) => (m === undefined ? m : 'coached'))
+      setAwaitingCoach(false)
+      setAwaitingCoachState(false)
+    }
   }, [loadCoachStatus])
 
   const refresh = useCallback(
@@ -219,6 +259,12 @@ export default function App() {
         const profile = await ensureProfile(user)
         const coach = Boolean(profile?.is_coach)
         setIsCoach(coach)
+        setProfileName(profile?.name ?? '')
+        setTrainingMode(
+          profile && Object.hasOwn(profile, 'training_mode')
+            ? profile.training_mode
+            : undefined,
+        )
         setEquipmentAccess(profile?.equipment_access ?? null)
 
         // Route once per sign-in: the role picked on the landing screen wins;
@@ -315,6 +361,12 @@ export default function App() {
         setUserId(null)
         setIsCoach(false)
         setCoachStatus('unknown')
+        setTrainingMode(undefined)
+        setProfileName('')
+        setAthleteLinks(null)
+        setInviteSetup(false)
+        setAwaitingCoach(false)
+        setAwaitingCoachState(false)
         setEquipmentAccess(null)
         setExerciseLibrary(null)
         setLibraryError(null)
@@ -347,6 +399,78 @@ export default function App() {
     return unsubscribe
   }, [])
 
+  // Which training-side screen applies (AI trainer, coach, invite, choice…).
+  const hasProgram = scheduledWorkouts.length > 0
+  const gate = trainingGate({
+    trainingMode,
+    metaTrainingMode: session?.user?.user_metadata?.training_mode ?? null,
+    links: athleteLinks,
+    hasProgram,
+    awaitingCoach,
+  })
+
+  /** The server refused the AI (403): re-read mode + coach links. */
+  async function reloadTrainingState() {
+    const uid = session?.user?.id
+    if (!uid) return
+    try {
+      const [mode] = await Promise.all([fetchTrainingMode(uid), loadCoachStatus()])
+      setTrainingMode(mode)
+    } catch (err) {
+      console.warn('[training] could not reload training mode', err)
+    }
+  }
+
+  /** Explicit opt-in to the AI trainer (nothing is generated yet). */
+  async function handleChooseAi() {
+    await chooseTrainingMode('ai')
+    setTrainingMode('ai')
+    setAwaitingCoach(false)
+    setAwaitingCoachState(false)
+    setNeedsOnboarding(scheduledWorkouts.length === 0)
+    setView('calendar')
+  }
+
+  /** "I have a coach": wait for an invite (also from onboarding's first step). */
+  async function handleHaveCoach() {
+    if (trainingMode === 'ai') {
+      await chooseTrainingMode('coached')
+      setTrainingMode('coached')
+    }
+    setAwaitingCoach(true)
+    setAwaitingCoachState(true)
+    setView('calendar')
+  }
+
+  async function handleCheckInvites() {
+    const status = await loadCoachStatus()
+    if (status === 'unknown') throw new Error('Couldn’t check for invites — try again')
+  }
+
+  /** Accept / decline from the invite screen (accept also saves the name). */
+  async function handleRespondToInvite(link, accept, name) {
+    const uid = session?.user?.id
+    if (accept && uid && name && name.trim() !== profileName) {
+      setProfileName(await updateMyName(uid, name))
+    }
+    await respondToCoachInvite(link.id, accept)
+    const status = await loadCoachStatus()
+    if (accept && status === 'coached') {
+      setTrainingMode((m) => (m === undefined ? m : 'coached'))
+      setAwaitingCoach(false)
+      setAwaitingCoachState(false)
+      setNeedsOnboarding(false)
+      if (uid) {
+        try {
+          applyProgramData(await loadProgramData(uid), true)
+        } catch (err) {
+          console.warn('[coach] reload after accept failed', err)
+        }
+      }
+    }
+    setView('calendar')
+  }
+
   async function handleOnboardingSubmit(answers) {
     if (submittingRef.current) return
     const user = session?.user
@@ -365,6 +489,9 @@ export default function App() {
     } catch (err) {
       console.error(err)
       setOnboardingError(err?.message || GENERATE_ERROR)
+      if (err?.code === 'ai_not_enabled' || err?.code === 'coach_active') {
+        await reloadTrainingState()
+      }
     } finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -374,8 +501,9 @@ export default function App() {
   async function handleGenerateNextWeek() {
     if (generatingNextWeekRef.current || !userId) return
     // Coach-managed athletes get their weeks from the coach, not the AI
-    // (generateAndSaveNextWeek re-checks against the database).
-    if (coachStatus === 'coached') return
+    // (generateAndSaveNextWeek re-checks against the database, and
+    // generate-program refuses anyone whose training_mode isn't 'ai').
+    if (coachStatus === 'coached' || gate !== 'ai') return
     generatingNextWeekRef.current = true
     setGeneratingNextWeek(true)
     setNextWeekError(null)
@@ -409,6 +537,9 @@ export default function App() {
     } catch (err) {
       console.error(err)
       setNextWeekError(err?.message || GENERATE_ERROR)
+      if (err?.code === 'ai_not_enabled' || err?.code === 'coach_active') {
+        await reloadTrainingState()
+      }
     } finally {
       generatingNextWeekRef.current = false
       setGeneratingNextWeek(false)
@@ -478,6 +609,7 @@ export default function App() {
 
   async function handleAccountDeleted() {
     setAuthNotice('Your account has been deleted.')
+    setAuthNoticeTone('success')
     await signOutDeletedAccount()
   }
 
@@ -1117,6 +1249,30 @@ export default function App() {
     )
   }
 
+  // Coach invite link: set a password first (same form as recovery). Data
+  // loads in the background; "Continue" then lands on the invite screen.
+  if (inviteSetup && session?.user) {
+    return (
+      <AuthScreen
+        key="invite"
+        mode="invite"
+        inviterName={session.user.user_metadata?.coach_name ?? null}
+        onAuthed={() => {
+          setInviteSetup(false)
+          try {
+            window.history.replaceState(null, '', stripInviteParams(window.location.href))
+          } catch {
+            /* ignore */
+          }
+        }}
+        onCancel={async () => {
+          await handleSignOut()
+          setInviteSetup(false)
+        }}
+      />
+    )
+  }
+
   if (bootstrapping && !submitting) {
     return (
       <div className="mx-auto max-w-lg px-4 py-16 text-center text-muted">
@@ -1166,6 +1322,7 @@ export default function App() {
         key={authScreenMode}
         mode={authScreenMode}
         notice={authNotice}
+        noticeTone={authNoticeTone}
         selectedRole={intendedRole}
         onSelectRole={handleSelectRole}
         onBackToRoles={handleBackToRoles}
@@ -1183,8 +1340,16 @@ export default function App() {
     <ModeSwitcher mode={coaching ? 'coaching' : 'training'} onChange={handleModeChange} />
   ) : null
 
-  // A coach's own training side still needs onboarding; Coaching mode doesn't.
-  if (needsOnboarding && !coaching && view !== 'account' && view !== 'proposals') {
+  // AI onboarding: only for the AI trainer (training_mode 'ai', or the
+  // pre-migration behaviour). Coaching mode, coached athletes, invitees and
+  // people who haven't chosen never see it — and never call the AI.
+  if (
+    needsOnboarding &&
+    !coaching &&
+    gate === 'ai' &&
+    view !== 'account' &&
+    view !== 'proposals'
+  ) {
     const form = (
       <OnboardingForm
         onSubmit={handleOnboardingSubmit}
@@ -1193,6 +1358,7 @@ export default function App() {
         onSignOut={handleSignOut}
         signOutError={signOutError}
         onAccountDeleted={handleAccountDeleted}
+        onHaveCoach={trainingMode === 'ai' && !hasProgram ? handleHaveCoach : undefined}
       />
     )
     if (!isCoach) return form
@@ -1356,6 +1522,7 @@ export default function App() {
       onOpenProposals={() => setView('proposals')}
       onCoachLinksChange={handleCoachLinksChange}
       isCoach={isCoach}
+      showProposals={isCoach || gate === 'ai'}
       onAccountDeleted={handleAccountDeleted}
     />
   )
@@ -1391,6 +1558,28 @@ export default function App() {
             workoutDetails={workoutDetails}
             onSelectScheduled={openWorkout}
           />
+        ) : gate === 'invite' ? (
+          <CoachInviteScreen
+            invites={pendingInvites(athleteLinks)}
+            profileName={profileName}
+            onRespond={handleRespondToInvite}
+          />
+        ) : gate === 'choose' ? (
+          <TrainingChoice
+            variant="choose"
+            email={session.user.email}
+            onChooseAi={handleChooseAi}
+            onHaveCoach={handleHaveCoach}
+            onCheckInvites={handleCheckInvites}
+          />
+        ) : (gate === 'waiting' || gate === 'no-coach') && !hasProgram ? (
+          <TrainingChoice
+            variant={gate === 'waiting' || awaitingCoach ? 'waiting' : 'no-coach'}
+            email={session.user.email}
+            onChooseAi={handleChooseAi}
+            onHaveCoach={handleHaveCoach}
+            onCheckInvites={handleCheckInvites}
+          />
         ) : (
           <CalendarView
             scheduledWorkouts={scheduledWorkouts}
@@ -1401,8 +1590,18 @@ export default function App() {
             onOpenHistory={() => setView('history')}
             month={calendarMonth}
             onMonthChange={setCalendarMonth}
-            canGenerateNextWeek={nextWeekEligibility.ready}
-            coachManagesTraining={coachStatus === 'coached'}
+            canGenerateNextWeek={
+              (gate === 'ai' || gate === 'coached') && nextWeekEligibility.ready
+            }
+            coachManagesTraining={gate === 'coached' || coachStatus === 'coached'}
+            notice={
+              gate === 'no-coach' || gate === 'waiting' ? (
+                <NoCoachNotice email={session.user.email} onChooseAi={handleChooseAi} />
+              ) : null
+            }
+            emptyMessage={
+              gate === 'coached' ? 'Your coach hasn’t assigned workouts yet.' : undefined
+            }
             onGenerateNextWeek={handleGenerateNextWeek}
             generatingNextWeek={generatingNextWeek}
             generateNextWeekError={nextWeekError}

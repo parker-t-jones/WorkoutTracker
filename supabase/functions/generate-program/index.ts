@@ -6,6 +6,13 @@
 // Requires a signed-in user: the caller's JWT is checked with auth.getUser();
 // the anon key alone is rejected. Optional secret ANTHROPIC_MODEL overrides
 // the default model id.
+//
+// Credit protection: before any Anthropic request the function calls
+// claim_ai_generation() (supabase/2026-12-coach-invites.sql) with the
+// CALLER's JWT. It refuses (403) unless users.training_mode = 'ai' and the
+// caller has no active coach, and (429) past the rolling 24-hour cap
+// (10 program generations / 30 substitution proposals). A request that
+// passes uses one slot even if Anthropic then fails.
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts"
 import { createClient } from "jsr:@supabase/supabase-js@2"
@@ -983,8 +990,13 @@ async function callAnthropic(
   }
 }
 
-/** Resolve the signed-in user from the request's Authorization header. */
-async function requireUser(req: Request): Promise<{ id: string } | null> {
+// deno-lint-ignore no-explicit-any
+type CallerClient = any
+
+/** Resolve the signed-in user (and a client acting as them) from the request. */
+async function requireUser(
+  req: Request,
+): Promise<{ id: string; client: CallerClient } | null> {
   const authHeader = req.headers.get("Authorization") ?? ""
   const token = authHeader.replace(/^Bearer\s+/i, "").trim()
   if (!token) return null
@@ -1003,7 +1015,46 @@ async function requireUser(req: Request): Promise<{ id: string } | null> {
   // key is a valid JWT but has no user (no sub), so getUser() rejects it.
   const { data, error } = await supabase.auth.getUser(token)
   if (error || !data?.user) return null
-  return { id: data.user.id }
+  return { id: data.user.id, client: supabase }
+}
+
+/**
+ * Take one AI-generation slot for the caller (claim_ai_generation runs as
+ * them, so auth.uid() is the caller). Returns an error Response when the
+ * caller may not use the AI trainer right now, or null to go ahead.
+ */
+async function claimGeneration(
+  client: CallerClient,
+  kind: "program" | "proposal",
+): Promise<Response | null> {
+  const { error } = await client.rpc("claim_ai_generation", { p_kind: kind })
+  if (!error) return null
+  const code = String(error.code ?? "")
+  const message = typeof error.message === "string" ? error.message : ""
+  if (code === "42501") {
+    return jsonResponse(
+      {
+        error: message || "The AI trainer isn't enabled for this account",
+        code: error.hint === "coach_active" ? "coach_active" : "ai_not_enabled",
+      },
+      403,
+    )
+  }
+  if (code === "54000") {
+    return jsonResponse(
+      { error: message || "Daily AI limit reached — try again tomorrow", code: "daily_limit" },
+      429,
+    )
+  }
+  if (code === "PGRST202" || code === "42883") {
+    console.error("claim_ai_generation missing — run supabase/2026-12-coach-invites.sql")
+    return jsonResponse(
+      { error: "AI generation isn't set up on the server yet", code: "not_configured" },
+      503,
+    )
+  }
+  console.error("claim_ai_generation failed:", code, message)
+  return jsonResponse({ error: "couldn't generate program, try again" }, 500)
 }
 
 async function readJsonBody(
@@ -1136,7 +1187,7 @@ Deno.serve(async (req) => {
   }
 
   try {
-    let user: { id: string } | null
+    let user: { id: string; client: CallerClient } | null
     try {
       user = await requireUser(req)
     } catch (err) {
@@ -1177,6 +1228,9 @@ Deno.serve(async (req) => {
           400,
         )
       }
+
+      const refused = await claimGeneration(user.client, "proposal")
+      if (refused) return refused
 
       const result = await callAnthropic(
         apiKey,
@@ -1259,6 +1313,9 @@ Deno.serve(async (req) => {
           (e) => e && typeof e.name === "string",
         )
       : []
+
+    const refused = await claimGeneration(user.client, "program")
+    if (refused) return refused
 
     const first = await generateWeek(
       apiKey,

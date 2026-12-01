@@ -29,13 +29,21 @@ export default function AuthScreen({
   onUseDifferentAccount,
   onCancel,
   notice = null,
+  /** 'success' (default) or 'error' styling for `notice`. */
+  noticeTone = 'success',
+  /** Invite mode: the coach's name from the invite (user_metadata.coach_name). */
+  inviterName = null,
 }) {
-  const [mode, setMode] = useState(initialMode) // login | signup | forgot | recovery
+  // login | signup | forgot | recovery | invite (recovery's form, for a
+  // coach invite link: the invited account has no password yet)
+  const [mode, setMode] = useState(initialMode)
+  const setsPassword = mode === 'recovery' || mode === 'invite'
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [error, setError] = useState(null)
-  const [info, setInfo] = useState(notice)
+  const [info, setInfo] = useState(noticeTone === 'error' ? null : notice)
+  const [noticeError, setNoticeError] = useState(noticeTone === 'error' ? notice : null)
   const [busy, setBusy] = useState(false)
   // Recovery: show confirmation and wait for "Continue" so it's actually seen.
   const [passwordUpdated, setPasswordUpdated] = useState(false)
@@ -46,6 +54,7 @@ export default function AuthScreen({
     setBusy(true)
     setError(null)
     setInfo(null)
+    setNoticeError(null)
 
     try {
       if (mode === 'login') {
@@ -62,7 +71,7 @@ export default function AuthScreen({
       } else if (mode === 'forgot') {
         await requestPasswordReset(email)
         setInfo('Password reset email sent. Check your inbox.')
-      } else if (mode === 'recovery') {
+      } else if (setsPassword) {
         if (password !== confirm) {
           setError('Passwords do not match')
           return
@@ -77,8 +86,7 @@ export default function AuthScreen({
     }
   }
 
-  const showLanding =
-    mode !== 'recovery' && (roleDenied || !selectedRole)
+  const showLanding = !setsPassword && (roleDenied || !selectedRole)
 
   if (showLanding) {
     return (
@@ -93,12 +101,21 @@ export default function AuthScreen({
         </header>
 
         {notice && !roleDenied ? (
-          <p
-            role="status"
-            className="mb-6 rounded border border-success-border/55 bg-surface-alt px-3 py-2 text-sm text-success"
-          >
-            {notice}
-          </p>
+          noticeTone === 'error' ? (
+            <p
+              role="alert"
+              className="mb-6 rounded bg-danger-bg px-3 py-2 text-sm text-danger"
+            >
+              {notice}
+            </p>
+          ) : (
+            <p
+              role="status"
+              className="mb-6 rounded border border-success-border/55 bg-surface-alt px-3 py-2 text-sm text-success"
+            >
+              {notice}
+            </p>
+          )
         ) : null}
 
         {roleDenied ? (
@@ -149,18 +166,22 @@ export default function AuthScreen({
         ? 'Reset password'
         : mode === 'recovery'
           ? 'Set a new password'
-          : 'Sign in'
+          : mode === 'invite'
+            ? 'Set your password'
+            : 'Sign in'
 
   if (passwordUpdated) {
     return (
       <div className="mx-auto max-w-lg px-4 py-12">
         <header className="mb-8">
           <h1 className="font-display text-2xl font-semibold tracking-tight">
-            Password updated
+            {mode === 'invite' ? 'Password set' : 'Password updated'}
           </h1>
         </header>
         <p className="rounded border border-success-border/55 bg-surface-alt px-3 py-3 text-sm text-success">
-          Your new password is saved and you’re signed in.
+          {mode === 'invite'
+            ? 'Your password is saved — use it with this email to sign in next time.'
+            : 'Your new password is saved and you’re signed in.'}
         </p>
         <button
           type="button"
@@ -186,12 +207,14 @@ export default function AuthScreen({
               ? 'We’ll email you a reset link.'
               : mode === 'recovery'
                 ? 'Choose a new password for your account.'
-                : 'Sign in to see your program and logs.'}
+                : mode === 'invite'
+                  ? `${inviterName ? `${inviterName} invited you` : 'You’ve been invited'} to Workout Tracker. Choose a password so you can sign in next time.`
+                  : 'Sign in to see your program and logs.'}
         </p>
       </header>
 
       <form onSubmit={handleSubmit} className="space-y-4">
-        {mode !== 'recovery' && (
+        {!setsPassword && (
           <label className="block space-y-1">
             <span className="text-sm font-medium">Email</span>
             <input
@@ -205,14 +228,14 @@ export default function AuthScreen({
           </label>
         )}
 
-        {(mode === 'login' || mode === 'signup' || mode === 'recovery') && (
+        {(mode === 'login' || mode === 'signup' || setsPassword) && (
           <label className="block space-y-1">
             <span className="text-sm font-medium">
               {mode === 'recovery' ? 'New password' : 'Password'}
             </span>
             <input
               type="password"
-              autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+              autoComplete={mode === 'signup' || setsPassword ? 'new-password' : 'current-password'}
               required
               minLength={6}
               value={password}
@@ -222,7 +245,7 @@ export default function AuthScreen({
           </label>
         )}
 
-        {mode === 'recovery' && (
+        {setsPassword && (
           <label className="block space-y-1">
             <span className="text-sm font-medium">Confirm password</span>
             <input
@@ -237,12 +260,12 @@ export default function AuthScreen({
           </label>
         )}
 
-        {error ? (
+        {error || noticeError ? (
           <p
             role="alert"
             className="rounded bg-danger-bg px-3 py-2 text-sm text-danger"
           >
-            {error}
+            {error || noticeError}
           </p>
         ) : null}
 
@@ -265,12 +288,14 @@ export default function AuthScreen({
                 ? 'Send reset link'
                 : mode === 'recovery'
                   ? 'Update password'
-                  : 'Sign in'}
+                  : mode === 'invite'
+                    ? 'Save password'
+                    : 'Sign in'}
         </button>
       </form>
 
       <div className="mt-6 space-y-2 text-center text-sm text-muted">
-        {mode !== 'recovery' && onBackToRoles ? (
+        {!setsPassword && onBackToRoles ? (
           <div>
             <button
               type="button"
@@ -328,7 +353,7 @@ export default function AuthScreen({
             Already have an account? Sign in
           </button>
         )}
-        {mode === 'recovery' && onCancel && (
+        {setsPassword && onCancel && (
           <button
             type="button"
             disabled={busy}

@@ -233,6 +233,8 @@ export default function OnboardingForm({
   onSignOut,
   signOutError = null,
   onAccountDeleted,
+  /** Back out of the AI trainer ("I have a coach") — first step only. */
+  onHaveCoach,
 }) {
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [step, setStep] = useState(0)
@@ -317,6 +319,15 @@ export default function OnboardingForm({
             className="text-sm text-muted hover:text-ink disabled:opacity-60"
           >
             ← Back
+          </button>
+        ) : onHaveCoach ? (
+          <button
+            type="button"
+            onClick={onHaveCoach}
+            disabled={submitting}
+            className="text-sm text-muted hover:text-ink disabled:opacity-60"
+          >
+            ← I have a coach
           </button>
         ) : (
           <span className="text-sm text-muted">Set up</span>

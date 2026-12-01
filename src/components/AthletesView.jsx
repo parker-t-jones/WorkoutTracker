@@ -6,6 +6,7 @@ import {
   inviteAthleteByEmail,
   listMyCoachLinks,
 } from '../lib/coach'
+import { inviteResultMessage } from '../lib/inviteLink'
 import AthleteCalendar from './AthleteCalendar'
 
 /**
@@ -63,11 +64,8 @@ export default function AthletesView({ coachId, rosterNonce = 0 }) {
     setInviting(true)
     setInviteMsg(null)
     try {
-      await inviteAthleteByEmail(addr)
-      setInviteMsg({
-        kind: 'ok',
-        text: `Invite sent to ${addr.trim()}. They accept it in Account → Coach.`,
-      })
+      const result = await inviteAthleteByEmail(addr)
+      setInviteMsg({ kind: 'ok', text: inviteResultMessage(result, addr) })
       setEmail('')
       await load()
     } catch (err) {
@@ -142,7 +140,7 @@ export default function AthletesView({ coachId, rosterNonce = 0 }) {
           Invite an athlete
         </label>
         <p className="mt-1 text-xs text-muted">
-          They need an account first (signed up and opened the app once).
+          No account yet? They’ll get an email to join Workout Tracker under you.
         </p>
         <div className="mt-3 flex gap-2">
           <input
@@ -255,16 +253,31 @@ export default function AthletesView({ coachId, rosterNonce = 0 }) {
               >
                 <div className="min-w-0">
                   <div className="truncate text-sm text-ink">{label(l)}</div>
-                  <div className="text-xs text-muted">Waiting for them to accept</div>
+                  <div className="truncate text-xs text-muted">
+                    {l.other_email && l.other_email !== label(l) ? `${l.other_email} · ` : ''}
+                    Waiting for them to accept
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => end(l)}
-                  disabled={busyId === l.id}
-                  className="shrink-0 rounded px-2 py-1 text-xs text-muted hover:bg-surface-alt hover:text-danger disabled:opacity-60"
-                >
-                  {busyId === l.id ? 'Cancelling…' : 'Cancel'}
-                </button>
+                <div className="flex shrink-0 items-center">
+                  {l.other_email ? (
+                    <button
+                      type="button"
+                      onClick={() => invite(l.other_email)}
+                      disabled={inviting || busyId === l.id}
+                      className="rounded px-2 py-1 text-xs text-muted hover:bg-surface-alt hover:text-ink disabled:opacity-60"
+                    >
+                      Resend
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => end(l)}
+                    disabled={busyId === l.id}
+                    className="rounded px-2 py-1 text-xs text-muted hover:bg-surface-alt hover:text-danger disabled:opacity-60"
+                  >
+                    {busyId === l.id ? 'Cancelling…' : 'Cancel'}
+                  </button>
+                </div>
               </li>
             ))}
           </ul>

@@ -343,13 +343,18 @@ async function invokeGenerateProgram(body) {
   if (error) {
     console.error('Edge function error:', error)
     let message = GENERATE_ERROR
+    let code = null
     try {
       const payload = await error.context?.json?.()
       if (typeof payload?.error === 'string') message = payload.error
+      // 403 ai_not_enabled / coach_active, 429 daily_limit (generate-program).
+      if (typeof payload?.code === 'string') code = payload.code
     } catch {
       // ignore body parse failures
     }
-    throw new Error(message)
+    const err = new Error(message)
+    if (code) err.code = code
+    throw err
   }
 
   if (data?.error) {

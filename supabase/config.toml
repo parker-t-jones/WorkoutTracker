@@ -18,6 +18,13 @@ verify_jwt = true
 # Edge Functions automatically — never put it in .env or the Vite bundle.
 verify_jwt = true
 
+[functions.invite-athlete]
+# Gateway requires a project JWT; the function then calls auth.getUser() and
+# requires users.is_coach. Optional secrets: APP_URL (where invite links
+# land, e.g. https://app.example.com) and ALLOWED_ORIGINS (comma-separated;
+# the request Origin is used when APP_URL is unset and it is listed).
+verify_jwt = true
+
 [api]
 enabled = true
 # Port to use for the API URL.

@@ -1,9 +1,13 @@
 // Run: npm test   (node --test tests/*.test.js; .ts imported via type stripping)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
+  WARMUP_CARDIO,
+  WARMUP_DRILLS,
   classifyPattern,
   classifyTier,
+  isWarmup,
   painRegionsFromText,
   repairProgram,
 } from '../supabase/functions/generate-program/sessionRules.ts'
@@ -37,7 +41,31 @@ const CATALOG = [
   C('Cardio Warm-up', 'cardio_warmup', 'bodyweight', [], 'cardio'),
   C('Interval Run', 'cardio_run', 'bodyweight', [], 'cardio'),
   C('Easy Run', 'cardio_run', 'bodyweight', [], 'cardio'),
+  C('Steady Swim', 'cardio_swim', 'pool', [], 'cardio'),
+  // supabase/2026-12-warmups.sql
+  C('Leg Swings', 'warmup_mobility', 'bodyweight'),
+  C('Walking Knee Hugs', 'warmup_mobility', 'bodyweight'),
+  C('Hip Openers', 'warmup_mobility', 'bodyweight'),
+  C('Ankle Rocks', 'warmup_mobility', 'bodyweight'),
+  C('90/90 Hip Switches', 'warmup_mobility', 'bodyweight'),
+  C('Walking Lunge with Rotation', 'warmup_mobility', 'bodyweight', ['high_knee_strain']),
+  C('Squat to Stand', 'warmup_mobility', 'bodyweight', ['high_knee_strain']),
+  C('Arm Circles', 'warmup_mobility', 'bodyweight'),
+  C('Cross-Body Arm Swings', 'warmup_mobility', 'bodyweight'),
+  C('Band Pass-Throughs', 'warmup_mobility', 'bands', ['high_shoulder_strain']),
+  C('Open Book Rotation', 'warmup_mobility', 'bodyweight'),
+  C('Scapular Push-Up', 'warmup_mobility', 'bodyweight', ['high_wrist_strain']),
+  C('Wall Slides', 'warmup_mobility', 'bodyweight'),
+  C("World's Greatest Stretch", 'warmup_mobility', 'bodyweight', ['high_knee_strain']),
+  C('Inchworm', 'warmup_mobility', 'bodyweight', ['high_wrist_strain', 'high_shoulder_strain']),
+  C('Cat-Cow', 'warmup_mobility', 'bodyweight'),
+  C('Air Bike Warm-up', 'cardio_warmup', 'bike', [], 'cardio'),
+  C('Bike Warm-up', 'cardio_warmup', 'bike', [], 'cardio'),
+  C('Rower Warm-up', 'cardio_warmup', 'rower', [], 'cardio'),
+  C('Treadmill Warm-up', 'cardio_warmup', 'machine', [], 'cardio'),
+  C('Elliptical Warm-up', 'cardio_warmup', 'machine', [], 'cardio'),
 ]
+const catOf = (n) => CATALOG.find((c) => c.name === n)
 
 const S = (name, extra = {}) => ({
   name,
@@ -70,7 +98,14 @@ const programOf = (...days) => ({
   ],
 })
 
-const names = (res, day = 0) => res.program.weeks[0].days[day].exercises.map((e) => e.name)
+/** Every exercise name of a day, warm-up included. */
+const allNames = (res, day = 0) => res.program.weeks[0].days[day].exercises.map((e) => e.name)
+/** The day's main work (warm-up rows left out). */
+const names = (res, day = 0) => allNames(res, day).filter((n) => !isWarmup({ name: n }, catOf(n)))
+const warmupOf = (res, day = 0) =>
+  res.program.weeks[0].days[day].exercises.filter((e) => isWarmup(e, catOf(e.name)))
+/** A warm-up drill row as the repair writes it. */
+const D = (name) => ({ ...S(name), sets: 1, reps: '10', weight_guidance: 'bodyweight' })
 const patterns = (list) =>
   list.map((n) => classifyPattern({ name: n }, CATALOG.find((c) => c.name === n)))
 
@@ -132,7 +167,7 @@ test("Parker's case: 3 squats + Jump Squat at the end", () => {
   assert.ok(out.includes('Back Squat'))
   assert.ok(res.fixes.some((f) => /Moved Jump Squat before Back Squat/.test(f)), res.fixes.join('\n'))
   assert.deepEqual(res.shortfalls, [])
-  const jumpRow = res.program.weeks[0].days[0].exercises[0]
+  const jumpRow = res.program.weeks[0].days[0].exercises.find((e) => e.name === 'Jump Squat')
   assert.equal(jumpRow.reps, '5', 'power work capped at 5 reps')
   assert.deepEqual(out, [
     'Jump Squat',
@@ -234,15 +269,17 @@ test('cardio warm-up stays first; power goes right after it', () => {
     S('Medicine Ball Chest Pass'),
   ]
   const res = repairProgram(programOf(day), CATALOG, INTERMEDIATE)
-  const out = names(res)
-  assert.equal(out[0], 'Cardio Warm-up')
-  assert.equal(out[1], 'Medicine Ball Chest Pass')
+  const all = allNames(res)
+  assert.equal(all[0], 'Cardio Warm-up')
+  assert.equal(names(res)[0], 'Medicine Ball Chest Pass')
+  assert.equal(all.indexOf('Medicine Ball Chest Pass'), warmupOf(res).length)
 })
 
 test('run-led day keeps the run before accessories; finisher cardio stays last', () => {
   const runDay = [cardio('Cardio Warm-up'), cardio('Interval Run', { is_interval: true }), S('Goblet Squat'), S('Plank')]
   const res = repairProgram(programOf(runDay), CATALOG, INTERMEDIATE)
-  assert.deepEqual(names(res), runDay.map((e) => e.name))
+  assert.equal(allNames(res)[0], 'Cardio Warm-up')
+  assert.deepEqual(names(res), ['Interval Run', 'Goblet Squat', 'Plank'])
 
   const finisher = [S('Back Squat'), S('Easy Run'), S('Romanian Deadlift')]
   finisher[1] = cardio('Easy Run')
@@ -253,6 +290,8 @@ test('run-led day keeps the run before accessories; finisher cardio stays last',
 test('already-good sessions are unchanged, with no fixes', () => {
   const lower = [
     cardio('Cardio Warm-up'),
+    D('Leg Swings'),
+    D('Walking Knee Hugs'),
     S('Back Squat'),
     S('Romanian Deadlift'),
     S('Bulgarian Split Squat'),
@@ -260,6 +299,9 @@ test('already-good sessions are unchanged, with no fixes', () => {
     S('Plank'),
   ]
   const upper = [
+    cardio('Rower Warm-up', { target_duration_seconds: 300 }),
+    D('Arm Circles'),
+    D('Band Pass-Throughs'),
     S('Barbell Bench Press'),
     S('Overhead Press'),
     S('Dumbbell Row'),
@@ -300,4 +342,157 @@ test('shortfall reported when the repair leaves under 3 strength exercises', () 
   assert.equal(names(res).length, 2)
   assert.equal(res.shortfalls.length, 1)
   assert.match(res.shortfalls[0], /^Day 1: only 2 strength/)
+})
+
+// ── Warm-ups ────────────────────────────────────────────────────────────────
+
+const withWarmup = (warmup, exercises, extra = {}) => ({
+  program_name: 'Test',
+  duration_weeks: 1,
+  weeks: [{ week_number: 1, days: [{ day_number: 1, focus: 'x', warmup, exercises, ...extra }] }],
+})
+const LOWER_DAY = () => [S('Back Squat'), S('Romanian Deadlift'), S('Bulgarian Split Squat'), S('Plank')]
+const UPPER_DAY = () => [S('Barbell Bench Press'), S('Dumbbell Row'), S('Overhead Press'), S('Lat Pulldown')]
+const regionOf = (n) => WARMUP_DRILLS[n]?.region
+
+test('warm-up library in SQL matches WARMUP_DRILLS / WARMUP_CARDIO', () => {
+  const sql = readFileSync(new URL('../supabase/2026-12-warmups.sql', import.meta.url), 'utf8')
+  const seeded = [...sql.matchAll(/^\s*\('((?:[^']|'')+)',\s*'(warmup_mobility|cardio_warmup)'/gm)].map((m) =>
+    m[1].replace(/''/g, "'"),
+  )
+  const expected = [...Object.keys(WARMUP_DRILLS), ...WARMUP_CARDIO.filter((n) => n !== 'Cardio Warm-up')]
+  assert.deepEqual([...seeded].sort(), [...expected].sort())
+})
+
+test("model's warmup object becomes rows at the start of the day", () => {
+  const res = repairProgram(
+    withWarmup(
+      { cardio: 'Air Bike Warm-up', cardio_minutes: 4, drills: ['Leg Swings', 'Hip Openers', "World's Greatest Stretch"] },
+      LOWER_DAY(),
+    ),
+    CATALOG,
+    INTERMEDIATE,
+  )
+  const day = res.program.weeks[0].days[0]
+  assert.equal('warmup' in day, false, 'compact warmup object is removed')
+  assert.deepEqual(allNames(res).slice(0, 4), ['Air Bike Warm-up', 'Leg Swings', 'Hip Openers', "World's Greatest Stretch"])
+  assert.deepEqual(names(res), ['Back Squat', 'Romanian Deadlift', 'Bulgarian Split Squat', 'Plank'])
+  const [bike, swings] = day.exercises
+  assert.equal(bike.modality, 'cardio')
+  assert.equal(bike.target_duration_seconds, 240)
+  assert.equal(bike.is_interval, false)
+  assert.equal(swings.sets, 1)
+  assert.equal(swings.reps, '10/side')
+  assert.equal(swings.weight_guidance, 'bodyweight')
+  assert.ok(swings.notes.length > 0, 'drill has a coaching cue')
+  assert.equal(res.fixes.filter((f) => /warm-up/i.test(f)).length, 0, res.fixes.join('\n'))
+})
+
+test('missing warm-up is filled with drills that suit the day', () => {
+  const res = repairProgram(programOf(LOWER_DAY(), UPPER_DAY()), CATALOG, INTERMEDIATE)
+  const lower = warmupOf(res, 0).map((e) => e.name)
+  const upper = warmupOf(res, 1).map((e) => e.name)
+  assert.equal(lower[0], 'Air Bike Warm-up')
+  assert.equal(upper[0], 'Rower Warm-up')
+  assert.equal(lower.length, 4, lower.join(', '))
+  assert.equal(upper.length, 4, upper.join(', '))
+  assert.ok(lower.slice(1).every((n) => regionOf(n) !== 'upper'), lower.join(', '))
+  assert.ok(upper.slice(1).every((n) => regionOf(n) !== 'lower'), upper.join(', '))
+  assert.ok(res.fixes.some((f) => /Day 1: Added warm-up: Air Bike Warm-up 5 min/.test(f)), res.fixes.join('\n'))
+})
+
+test('fallback drills rotate across days', () => {
+  const res = repairProgram(programOf(LOWER_DAY(), LOWER_DAY(), LOWER_DAY()), CATALOG, INTERMEDIATE)
+  const sets = [0, 1, 2].map((d) => warmupOf(res, d).map((e) => e.name).join('|'))
+  assert.equal(new Set(sets).size, 3, sets.join('\n'))
+})
+
+test('warm-up respects pain flags and equipment', () => {
+  const res = repairProgram(
+    withWarmup({ cardio: 'Treadmill Warm-up', drills: ["World's Greatest Stretch", 'Leg Swings'] }, LOWER_DAY()),
+    CATALOG,
+    { ...INTERMEDIATE, limitations: 'left knee pain (patellar tendinitis)' },
+  )
+  const warm = warmupOf(res).map((e) => e.name)
+  assert.ok(!warm.includes('Treadmill Warm-up') && !warm.includes('Cardio Warm-up'), warm.join(', '))
+  assert.ok(!warm.some((n) => catOf(n).contraindication_tags.includes('high_knee_strain')), warm.join(', '))
+  assert.ok(warm.includes('Leg Swings'))
+  assert.ok(warm.length >= 3, 'topped up to at least two drills plus cardio')
+  assert.ok(res.fixes.some((f) => /Skipped warm-up World's Greatest Stretch \(knee pain flag\)/.test(f)), res.fixes.join('\n'))
+
+  const bw = repairProgram(programOf([S('Pull-Up'), S('Plank'), S('Dead Bug')]), CATALOG, {
+    ...INTERMEDIATE,
+    equipment: 'bodyweight only',
+  })
+  const bwWarm = warmupOf(bw).map((e) => e.name)
+  assert.equal(bwWarm[0], 'Cardio Warm-up')
+  assert.ok(!bwWarm.includes('Band Pass-Throughs'), bwWarm.join(', '))
+})
+
+test('run days: interval keeps its Cardio Warm-up; steady runs get drills only', () => {
+  const interval = [cardio('Cardio Warm-up'), cardio('Interval Run', { is_interval: true })]
+  const res = repairProgram(
+    withWarmup({ cardio: 'Rower Warm-up', drills: ['Leg Swings', 'Ankle Rocks'] }, interval),
+    CATALOG,
+    INTERMEDIATE,
+  )
+  const warm = warmupOf(res).map((e) => e.name)
+  assert.deepEqual(warm, ['Cardio Warm-up', 'Leg Swings', 'Ankle Rocks'])
+
+  const easy = repairProgram(programOf([cardio('Easy Run'), S('Plank')]), CATALOG, INTERMEDIATE)
+  const easyWarm = warmupOf(easy)
+  assert.ok(easyWarm.every((e) => e.modality !== 'cardio'), 'no machine warm-up before an easy run')
+  assert.ok(easyWarm.length >= 2 && easyWarm.every((e) => regionOf(e.name) !== 'upper'))
+
+  const swim = repairProgram(programOf([cardio('Steady Swim')]), CATALOG, INTERMEDIATE)
+  assert.ok(warmupOf(swim).every((e) => regionOf(e.name) !== 'lower'), warmupOf(swim).map((e) => e.name).join(', '))
+})
+
+test('warm-up: unknown names skipped, at most 4 drills, short sessions get 3 min cardio', () => {
+  const res = repairProgram(
+    withWarmup(
+      {
+        cardio: 'Rower Warm-up',
+        drills: ['Static Hamstring Stretch', 'Arm Circles', 'Wall Slides', 'Cat-Cow', 'Inchworm', 'Open Book Rotation', 'Back Squat'],
+      },
+      UPPER_DAY(),
+    ),
+    CATALOG,
+    { ...INTERMEDIATE, session_length: '30 min' },
+  )
+  const warm = warmupOf(res)
+  assert.equal(warm[0].target_duration_seconds, 180)
+  assert.deepEqual(warm.slice(1).map((e) => e.name), ['Arm Circles', 'Wall Slides', 'Cat-Cow', 'Inchworm'])
+  assert.ok(names(res).filter((n) => n === 'Back Squat').length === 0, 'a lift named as a drill is not added')
+  assert.ok(res.fixes.some((f) => /Skipped warm-up Static Hamstring Stretch/.test(f)))
+})
+
+test('warm-up rows never count toward pattern caps or the strength minimum', () => {
+  const day = [D('Squat to Stand'), D('Walking Lunge with Rotation'), S('Back Squat'), S('Goblet Squat'), S('Romanian Deadlift')]
+  const res = repairProgram(programOf(day), CATALOG, INTERMEDIATE)
+  assert.deepEqual(names(res), ['Back Squat', 'Romanian Deadlift', 'Goblet Squat'])
+  assert.deepEqual(res.shortfalls, [])
+  assert.ok(warmupOf(res).some((e) => e.name === 'Squat to Stand'))
+})
+
+test('interval days always get a cardio warm-up, even if the planned one is unusable', () => {
+  const rowDay = [cardio('Interval Row', { is_interval: true })]
+  const res = repairProgram(
+    withWarmup({ cardio: 'Rower Warm-up', cardio_minutes: 10, drills: ['Cat-Cow', 'Arm Circles'] }, rowDay),
+    CATALOG,
+    INTERMEDIATE,
+  )
+  assert.deepEqual(warmupOf(res).map((e) => e.name), ['Rower Warm-up', 'Cat-Cow', 'Arm Circles'])
+  assert.equal(warmupOf(res)[0].target_duration_seconds, 600)
+
+  const runDay = [cardio('Interval Run', { is_interval: true })]
+  const knee = repairProgram(
+    withWarmup({ cardio: 'Treadmill Warm-up', drills: [] }, runDay),
+    CATALOG,
+    { ...INTERMEDIATE, limitations: 'knee pain' },
+  )
+  const first = warmupOf(knee)[0]
+  assert.equal(first.modality, 'cardio')
+  assert.ok(!/treadmill|cardio warm/i.test(first.name), first.name)
+  assert.equal(first.target_duration_seconds, 600)
 })

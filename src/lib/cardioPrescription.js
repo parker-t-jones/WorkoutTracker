@@ -14,6 +14,10 @@ const STEADY_DEFAULTS = {
   'Cardio Warm-up': { durationSec: 600, effort: 'easy' },
 }
 
+/** Light-cardio warm-up rows (Cardio Warm-up, Rower Warm-up, …). */
+const CARDIO_WARMUP_NAME_RE = /warm-?up/i
+const WARMUP_DEFAULT = { durationSec: 300, effort: 'easy' }
+
 const INTERVAL_DEFAULTS = {
   'Interval Run': {
     workCount: 6,
@@ -214,7 +218,9 @@ function defaultIntervalSplits(name, unit) {
 }
 
 function defaultSteady(name, unit) {
-  const d = STEADY_DEFAULTS[name] || { distanceMi: 3, effort: 'steady' }
+  const d =
+    STEADY_DEFAULTS[name] ||
+    (CARDIO_WARMUP_NAME_RE.test(name) ? WARMUP_DEFAULT : { distanceMi: 3, effort: 'steady' })
   const out = {
     target_duration_seconds: d.durationSec ?? null,
     target_distance:
@@ -254,7 +260,8 @@ export function normalizeCardioExercise(ex, catalogEx, distanceUnit = 'mi') {
   const typicallyInterval = Boolean(
     ex.is_interval ?? catalogEx?.typically_interval,
   )
-  const isWarmup = /^cardio warm-?up$/i.test(name)
+  const isWarmup =
+    CARDIO_WARMUP_NAME_RE.test(name) || catalogEx?.movement_pattern === 'cardio_warmup'
   const isInterval = typicallyInterval && !isWarmup
 
   let targetDuration =
@@ -360,13 +367,16 @@ function stripWarmupProse(notes) {
 }
 
 /**
- * Ensure interval/tempo days include a leading Cardio Warm-up row.
+ * Ensure interval/tempo days include a leading light-cardio warm-up row.
  * Mutates day.exercises in place.
  */
 export function ensureCardioWarmup(day, distanceUnit = 'mi') {
   if (!day?.exercises?.length) return
-  const hasWarmup = day.exercises.some((e) =>
-    /^cardio warm-?up$/i.test(String(e.name || '')),
+  // Any light-cardio warm-up counts (Rower Warm-up before Interval Row …).
+  const hasWarmup = day.exercises.some(
+    (e) =>
+      (e.modality === 'cardio' || e.modality == null) &&
+      CARDIO_WARMUP_NAME_RE.test(String(e.name || '')),
   )
   if (hasWarmup) return
 

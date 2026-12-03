@@ -34,13 +34,14 @@ All SQL is applied by hand in the Supabase **SQL editor**. Run in this order
 | 13 | `supabase/2026-11-notes-and-editing.sql` | Athlete notes per exercise (`exercise_notes`, readable by an active coach; `is_pain` feeds adaptation like `logs.pain_flag`) `logs.load_basis` (dumbbell sets store the weight of one dumbbell), and athlete workout editing (`workouts.created_by`, `workout_exercises.sort_order` / `athlete_edits`, a trigger that stops athletes changing coach-built workouts or deleting/swapping logged exercises) |
 | 14 | `supabase/2026-11-account-deletion.sql` | Account deletion: every FK to a user gets the right `ON DELETE` (cascade personal data; `SET NULL` for `exercises.owner_id`, `workouts.created_by`, `leaderboard_groups.created_by`) plus cleanup of unused custom exercises and empty leaderboard groups — see **Account deletion & App Store** |
 | 15 | `supabase/2026-12-coach-invites.sql` | Coach email invites + training mode: `users.training_mode` (`ai` / `coached`, back-filled), `choose_training_mode` RPC + guard trigger, accepting a coach sets `coached`, `ai_generation_log` + `claim_ai_generation` (AI daily cap, checked by `generate-program`), `coach_invite_log` + service-role-only invite helpers used by the `invite-athlete` Edge Function — see **Coach email invites & training mode** |
+| 16 | `supabase/2026-12-warmups.sql` | Warm-up library (dynamic drills `warmup_mobility`, machine cardio `cardio_warmup`) for AI workouts, and `week_score_for` no longer counts warm-up rows on the leaderboard — see **Warm-ups** |
 
 **Always run `2026-11-hardening.sql`, then `2026-11-notes-and-editing.sql`,
-then `2026-11-account-deletion.sql`, then `2026-12-coach-invites.sql` last.** If you ran an earlier copy of
+then `2026-11-account-deletion.sql`, then `2026-12-coach-invites.sql`, then `2026-12-warmups.sql` last.** If you ran an earlier copy of
 `2026-11-notes-and-editing.sql`, re-run it (it now lets a deleted coach's
 `workouts.created_by` become NULL). If you ever re-run an older file (especially `auth.sql`,
 `coach_mode.sql`, `exercises-substitutions.sql`, `proposed-substitutions.sql`
-or `leaderboard.sql`), re-run `2026-11-hardening.sql` and the three files after it afterwards — the older
+or `leaderboard.sql`), re-run `2026-11-hardening.sql` and every file after it afterwards — the older
 files recreate looser policies and the old (unscoped) leaderboard function.
 Until `2026-11-notes-and-editing.sql` is run the app still works: notes can
 only be saved as pain notes on already-logged sets (the old "felt off"), and
@@ -350,6 +351,27 @@ The function rejects requests that aren't from a signed-in user (401).
 Optionally override the model with `supabase secrets set ANTHROPIC_MODEL=<model id>`.
 
 4. Restart `npm run dev` and open the app. After **Use the AI trainer** (new accounts choose between that and *I have a coach*), the onboarding form appears, calls the Edge Function, and writes **week 1** into `workouts` / `scheduled_workouts` / `workout_exercises`. Later weeks are generated adaptively from logs (RPE, completion, pain flags) via **Generate next week** on the calendar.
+
+#### Warm-ups
+
+Every AI-written workout starts with a warm-up: 3–5 easy minutes on a
+machine (`Air Bike Warm-up`, `Rower Warm-up`, …; `Cardio Warm-up` = easy
+jog when there are no machines, 10 minutes before intervals/tempo) and 2–4
+dynamic drills that suit the day (hips/ankles before squats and runs,
+shoulders/T-spine before pressing and swimming). The model only names them in
+a compact per-day `warmup` object; `sessionRules.ts` (`applyWarmup`) expands
+it into rows with standard reps and cues, drops drills that need missing
+equipment or load a painful area, and fills in a relevant warm-up when the
+model leaves it out. Steady run/ride/swim days get drills only.
+
+In the app the leading warm-up rows show as one checklist card (tap the
+circle to log an item as prescribed). Warm-ups are optional: they don't
+decide completion or progress, aren't graded for next week's adaptation
+(unless the athlete flags one as painful, which drops it), and don't count
+on the leaderboard.
+
+Deploy order: run `supabase/2026-12-warmups.sql`, then
+`supabase functions deploy generate-program`, then ship the frontend.
 
 ### Account deletion & App Store
 

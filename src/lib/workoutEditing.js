@@ -190,6 +190,20 @@ export function defaultsForAdd(exercise, workoutExercises = [], distanceUnit = '
     }
   }
 
+  if (exercise.movement_pattern === 'warmup_mobility') {
+    return {
+      ...base,
+      sets: 1,
+      reps: '10',
+      weight_guidance: 'bodyweight',
+      target_duration_seconds: null,
+      target_distance: null,
+      distance_unit: null,
+      is_interval: false,
+      target_splits: null,
+    }
+  }
+
   const strength = workoutExercises.filter(
     (we) => modalityOf(we.exercise) === 'strength',
   )

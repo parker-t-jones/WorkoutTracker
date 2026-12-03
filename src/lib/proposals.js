@@ -255,7 +255,8 @@ export async function proposeSubstitutionsForSkippedDecisions({
   exerciseNames,
 }) {
   const skipped = (decisions ?? []).filter(
-    (d) => d.decision === 'skip' && (d.exercise_id || d.id),
+    // Warm-up drills just get dropped; no substitute worth an AI call.
+    (d) => d.decision === 'skip' && !d.warmup && (d.exercise_id || d.id),
   )
   const results = []
   for (const row of skipped) {

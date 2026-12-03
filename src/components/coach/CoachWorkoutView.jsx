@@ -19,6 +19,7 @@ import { useExerciseMedia } from '../../lib/useExerciseMedia'
 import { notesByWorkoutExercise } from '../../lib/notes'
 import { dumbbellInfo } from '../../lib/equipment'
 import DemoMediaManager from './DemoMediaManager'
+import { isWarmupExercise } from '../../lib/warmup'
 
 function prescription(we) {
   if (isCardioExercise(we)) {
@@ -145,7 +146,7 @@ export default function CoachWorkoutView({
       ) : null}
 
       <ul className="space-y-3">
-        {exercises.map((we, index) => {
+        {exercises.map((we) => {
           const cardio = isCardioExercise(we)
           const { done, total } = exerciseProgress(we, logs, logSplits)
           const logged = logs
@@ -168,7 +169,11 @@ export default function CoachWorkoutView({
           return (
             <li key={we.id} className="rounded border border-orange-dim/40 bg-surface px-3 py-3">
               <div className="text-xs text-muted">
-                {cardio ? 'Cardio' : 'Exercise'} {index + 1}
+                {isWarmupExercise(we)
+                  ? 'Warm-up'
+                  : `${cardio ? 'Cardio' : 'Exercise'} ${
+                      exercises.filter((e) => !isWarmupExercise(e)).indexOf(we) + 1
+                    }`}
               </div>
               <div className="font-display font-medium">{we.exercise?.name ?? 'Exercise'}</div>
               <div className="mt-1 text-sm text-muted">{prescription(we)}</div>

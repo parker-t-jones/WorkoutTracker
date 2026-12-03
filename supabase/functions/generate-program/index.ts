@@ -42,8 +42,22 @@ const EXERCISE_SCHEMA = `{
               "target_splits": "array|null — REQUIRED when is_interval true. Each item MUST be an object: { \\"split_number\\": number, \\"distance\\"?: number, \\"duration_seconds\\"?: number, \\"unit\\"?: \\"mi\\"|\\"km\\", \\"target_pace\\"?: \\"m:ss\\", \\"label\\"?: \\"work\\"|\\"recovery\\" }. Include recovery bouts as separate splits. Do NOT put split summaries in reps. null when not interval"
             }`
 
+const WARMUP_SCHEMA = `{
+            "cardio": "string|null — ONE library name whose movement_pattern is cardio_warmup, or null",
+            "cardio_minutes": "number — 3–5 (10 for Cardio Warm-up before intervals/tempo)",
+            "drills": ["2–4 library names whose movement_pattern is warmup_mobility, in the order to do them"]
+          }`
+
+const WARMUP_RULES = `Warm-up (every training day starts with one; write it in the day's "warmup" object, NOT in "exercises"):
+- Light cardio first: pick ONE library exercise with movement_pattern "cardio_warmup" that fits the equipment (e.g. Air Bike Warm-up, Rower Warm-up, Bike Warm-up, Treadmill Warm-up, Elliptical Warm-up; "Cardio Warm-up" = easy jog/jumping jacks when there are no machines). 3–5 easy minutes (3 for 30-minute sessions). Rower suits upper/full-body days; bikes suit lower-body days. Avoid jogging warm-ups with knee/ankle pain.
+- Then 2–4 dynamic drills: library exercises with movement_pattern "warmup_mobility". Dynamic movement only — no static holds before lifting. Make them relevant to the day: hips, hamstrings and ankles (Leg Swings, Hip Openers, Walking Knee Hugs, Ankle Rocks, 90/90 Hip Switches, Squat to Stand) before squats, hinges, lunges and runs; shoulders and upper back (Arm Circles, Band Pass-Throughs, Wall Slides, Scapular Push-Up, Open Book Rotation, Cross-Body Arm Swings) before pressing, pulling and swimming; World's Greatest Stretch, Inchworm or Cat-Cow for full-body days. Vary drills across the week.
+- Skip drills that load a painful or limited area (check contraindication_tags) and drills needing unavailable equipment.
+- Interval or Tempo Run days: warmup.cardio MUST be "Cardio Warm-up" with cardio_minutes 10. Easy/long run, ride or swim days: warmup.cardio null (the session starts easy), drills only.
+- Don't prescribe sets/reps for the warm-up; the app fills in standard reps and cues. Warm-up time counts toward the session length but not toward the strength volume budget.
+- If the library has no warmup_mobility exercises, use drills: [].`
+
 const SESSION_DESIGN_RULES = `Session design (how a strength coach builds each day; cardio rules above still apply):
-- Order within a session: 1) warm-up (e.g. Cardio Warm-up) 2) power/plyometric/Olympic work, only if appropriate 3) main compound lift(s) 4) secondary compound 5) accessories/isolation 6) core 7) conditioning/finisher. On a run/ride-led day the key cardio session comes right after the warm-up and any strength follows it.
+- Order within a session: 1) warm-up (the day's "warmup" object; see Warm-up rules) 2) power/plyometric/Olympic work, only if appropriate 3) main compound lift(s) 4) secondary compound 5) accessories/isolation 6) core 7) conditioning/finisher. On a run/ride-led day the key cardio session comes right after the warm-up and any strength follows it.
 - Power work (jumps, box/broad jumps, bounds, hops, med-ball throws/slams, cleans, snatches, jerks) needs a fresh nervous system: NEVER after heavy or fatiguing work. Low volume: 2–4 sets of ≤5 reps, full rest. Leave it out for beginners, hypertrophy goals, and anyone with knee/ankle/hip/back/shoulder/wrist pain or limitations unless clearly suitable.
 - Pattern budget per session: at most 2 exercises of the same primary pattern (squat, hinge, lunge/single-leg, horizontal push, vertical push, horizontal pull, vertical pull, core, carry). Never 3 variations of one lift (Back Squat + Front Squat + Goblet Squat is wrong). One heavy main lift per pattern; a second same-pattern exercise is lighter secondary or accessory work.
 - Never put two same-pattern exercises back-to-back unless they are an intentional superset/contrast pair, labelled in notes (e.g. "Contrast pair with Back Squat"). Interleave accessories: push/pull, lower/upper, knee-dominant/hip-dominant.
@@ -68,11 +82,13 @@ Rules:
   - NEVER write distance, duration, pace, or split counts into reps or weight_guidance. Those strength fields stay unused (reps = "—"; weight_guidance = short effort cue only).
   - Steady / non-interval (Easy Run, Tempo Run, Long Run, Recovery Run, Steady-State Ride, Steady Swim, Steady Row, Cardio Warm-up): is_interval false; you MUST populate target_distance (number) and/or target_duration_seconds (integer) using the user's distance_unit. Example: Easy Run → target_distance 3, distance_unit "mi", target_duration_seconds null, weight_guidance "easy".
   - Interval (Interval Run/Ride/Swim/Row): is_interval true; sets = work-bout count; you MUST populate target_splits as a JSON array of split objects (not a sentence). Example for 6×0.5 mi: [{"split_number":1,"distance":0.5,"unit":"mi","target_pace":"7:30","label":"work"},{"split_number":2,"duration_seconds":90,"label":"recovery"}, ...]. Leave target_distance and target_duration_seconds null on the parent interval row.
-  - Warm-up: for ANY day that includes Interval* or Tempo Run, the FIRST exercise MUST be library name "Cardio Warm-up" with modality cardio, is_interval false, target_duration_seconds typically 600, weight_guidance "easy". Do not put warm-up text in another exercise's notes.
+  - Warm-up: for ANY day that includes Interval* or Tempo Run, warmup.cardio MUST be "Cardio Warm-up" with cardio_minutes 10. Do not put warm-up text in another exercise's notes.
 - Strength prescription: modality "strength"; leave cardio fields null/false.
 - Fit the session to the stated session length.
 - Use age and bodyweight when writing weight_guidance for loaded lifts.
 - Each training day should target different or complementary patterns than the day before when possible.
+
+${WARMUP_RULES}
 
 ${SESSION_DESIGN_RULES}
 
@@ -87,6 +103,7 @@ Output must match this exact JSON schema:
         {
           "day_number": number,
           "focus": "string, e.g. 'Upper body push' or 'Easy run + core'",
+          "warmup": ${WARMUP_SCHEMA},
           "exercises": [
             ${EXERCISE_SCHEMA}
           ]
@@ -115,8 +132,11 @@ Rules:
 - Every exercise must fit the stated equipment access.
 - Honor Additional context, session length, age/bodyweight, and distance_unit.
 - Prefer exercise names from the provided library when possible (exact spelling).
-- Cardio fields stay structured: never put distance/duration/pace/split counts in reps or weight_guidance. Interval rows require target_splits objects. Interval/Tempo days must start with "Cardio Warm-up" as its own exercise.
+- Cardio fields stay structured: never put distance/duration/pace/split counts in reps or weight_guidance. Interval rows require target_splits objects. Interval/Tempo days use warmup.cardio "Cardio Warm-up" (10 minutes).
+- Each prior-week day shows its warm-up as a "warmup" object. Write a fresh warm-up for every day in the same format (Warm-up rules below), relevant to that day's work. Warm-ups are not progressed; drop a drill the athlete flagged as painful.
 - Keep the prior structure, but if a prior-week session broke the Session design rules below (exercise order, pattern budget, plyometrics late in the session), fix it rather than copying the mistake.
+
+${WARMUP_RULES}
 
 ${SESSION_DESIGN_RULES}
 
@@ -131,6 +151,7 @@ Output must match this exact JSON schema:
         {
           "day_number": number,
           "focus": "string",
+          "warmup": ${WARMUP_SCHEMA},
           "exercises": [
             ${EXERCISE_SCHEMA}
           ]
@@ -347,6 +368,13 @@ const STEADY_DEFAULTS: Record<
   "Cardio Warm-up": { durationSec: 600, effort: "easy" },
 }
 
+/** Light-cardio warm-up rows (Cardio Warm-up, Rower Warm-up, …). */
+const CARDIO_WARMUP_NAME_RE = /warm-?up/i
+const WARMUP_DEFAULT: { distanceMi?: number; durationSec?: number; effort: string } = {
+  durationSec: 300,
+  effort: "easy",
+}
+
 function defaultIntervalSplits(
   name: string,
   unit: string,
@@ -444,7 +472,8 @@ function normalizeCardioExercise(
   const typicallyInterval = Boolean(
     ex.is_interval ?? catalogEx?.typically_interval,
   )
-  const isWarmup = /^cardio warm-?up$/i.test(name)
+  const isWarmup =
+    CARDIO_WARMUP_NAME_RE.test(name) || catalogEx?.movement_pattern === "cardio_warmup"
   const isInterval = typicallyInterval && !isWarmup
 
   let targetDuration =
@@ -500,10 +529,8 @@ function normalizeCardioExercise(
   } else {
     targetSplits = null
     if (targetDuration == null && targetDistance == null) {
-      const def = STEADY_DEFAULTS[name] || {
-        distanceMi: 3,
-        effort: "steady",
-      }
+      const def = STEADY_DEFAULTS[name] ||
+        (isWarmup ? WARMUP_DEFAULT : { distanceMi: 3, effort: "steady" })
       targetDuration = def.durationSec ?? null
       targetDistance =
         def.distanceMi != null ? miToUnit(def.distanceMi, unit) : null
@@ -554,10 +581,14 @@ function ensureCardioWarmup(
 ) {
   const exercises = day.exercises as Array<Record<string, unknown>> | undefined
   if (!exercises?.length) return
-  const hasWarmup = exercises.some((e) =>
-    /^cardio warm-?up$/i.test(String(e.name || "")),
+  // Any light-cardio warm-up counts (Rower Warm-up before Interval Row …).
+  const hasWarmup = exercises.some(
+    (e) => e.modality === "cardio" && CARDIO_WARMUP_NAME_RE.test(String(e.name || "")),
   )
   if (hasWarmup) return
+  // The model's compact warm-up names one; sessionRules.applyWarmup expands it.
+  const planned = (day.warmup as Record<string, unknown> | undefined)?.cardio
+  if (typeof planned === "string" && CARDIO_WARMUP_NAME_RE.test(planned)) return
   const needsWarmup = exercises.some((e) => {
     const name = String(e.name || "")
     return (
@@ -1163,6 +1194,7 @@ function applySessionRules(
     additional_notes: body.additional_notes,
     exercise_performance: body.exercise_performance,
     prior_week_program: body.prior_week_program,
+    session_length: body.session_length,
   })
   const stillValid = validateProgram(repaired.program, {
     expectSingleWeek: true,

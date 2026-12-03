@@ -2,11 +2,14 @@
 // Pure TypeScript (no Deno APIs, erasable syntax only) so node can unit-test it:
 //   node --test tests/sessionRules.test.js
 //
-// repairProgram() reorders each day into coach order (warm-up → power →
-// main → secondary → accessory → core → conditioning), drops plyometrics that
-// don't suit the athlete, caps same-pattern exercises at 2 per session and
-// interleaves patterns so the same one isn't back-to-back. It never invents
-// names: replacements come from the client's exercise catalog.
+// repairProgram() expands each day's compact `warmup` object (light cardio +
+// dynamic drills) into real exercise rows — or builds a warm-up relevant to
+// the day's work when the model left it out — then reorders each day into
+// coach order (warm-up → power → main → secondary → accessory → core →
+// conditioning), drops plyometrics that don't suit the athlete, caps
+// same-pattern exercises at 2 per session and interleaves patterns so the
+// same one isn't back-to-back. It never invents names: warm-ups and
+// replacements come from the client's exercise catalog.
 
 export type Tier =
   | "warmup"
@@ -51,6 +54,8 @@ export type RulesContext = {
   exercise_performance?: unknown
   /** adaptive mode: prior week (athlete_edit per exercise) */
   prior_week_program?: unknown
+  /** "30 min", "45 min" … — sizes the warm-up */
+  session_length?: unknown
 }
 
 export type RepairResult = {
@@ -127,6 +132,60 @@ const REGION_GROUPS: Pattern[][] = [
 // ── Name / catalog classification ──────────────────────────────────────────
 
 const WARMUP_RE = /warm-?up|\bmobility\b|\bactivation\b/i
+
+// ── Warm-up library (seeded by supabase/2026-12-warmups.sql) ───────────────
+// Dynamic drills only — no static holds before lifting. `region` picks drills
+// that suit the day: hips/legs before squats and runs, shoulders/T-spine
+// before pressing and swimming.
+
+export type WarmupRegion = "lower" | "upper" | "full"
+
+export const WARMUP_DRILLS: Record<string, { region: WarmupRegion; reps: string; cue: string }> = {
+  "Leg Swings": { region: "lower", reps: "10/side", cue: "Hold a wall; front-to-back, then side-to-side" },
+  "Walking Knee Hugs": { region: "lower", reps: "8/side", cue: "Pull the knee to your chest and rise onto the toes" },
+  "Hip Openers": { region: "lower", reps: "8/side", cue: "Knee up, circle it out to the side (open the gate)" },
+  "Ankle Rocks": { region: "lower", reps: "10/side", cue: "Drive the knee over the toes toward a wall, heel down" },
+  "90/90 Hip Switches": { region: "lower", reps: "8/side", cue: "Seated, rotate both knees side to side, chest tall" },
+  "Walking Lunge with Rotation": { region: "lower", reps: "6/side", cue: "Lunge, then rotate your chest over the front leg" },
+  "Squat to Stand": { region: "lower", reps: "8", cue: "Hold your toes, drop the hips, lift the chest, stand" },
+  "Arm Circles": { region: "upper", reps: "10 each way", cue: "Small to big circles, forward then backward" },
+  "Cross-Body Arm Swings": { region: "upper", reps: "10", cue: "Hug yourself, then swing the arms wide open" },
+  "Band Pass-Throughs": { region: "upper", reps: "10", cue: "Wide grip, straight arms over the head and back" },
+  "Open Book Rotation": { region: "upper", reps: "8/side", cue: "Side-lying, knees stacked; rotate the top arm open" },
+  "Scapular Push-Up": { region: "upper", reps: "10", cue: "Arms straight; let the shoulder blades pinch, then spread" },
+  "Wall Slides": { region: "upper", reps: "10", cue: "Back and forearms on the wall, slide up and down" },
+  "World's Greatest Stretch": { region: "full", reps: "5/side", cue: "Lunge, elbow to instep, then rotate the arm to the sky" },
+  "Inchworm": { region: "full", reps: "6", cue: "Walk the hands out to a plank and back" },
+  "Cat-Cow": { region: "full", reps: "8", cue: "On all fours, slowly arch and round the back" },
+}
+
+/** Light cardio warm-ups, best first for a lower-body day. */
+export const WARMUP_CARDIO = [
+  "Air Bike Warm-up",
+  "Bike Warm-up",
+  "Rower Warm-up",
+  "Elliptical Warm-up",
+  "Treadmill Warm-up",
+  "Cardio Warm-up",
+]
+/** …and for upper-body / full-body days (rowing warms the whole chain). */
+const WARMUP_CARDIO_UPPER = [
+  "Rower Warm-up",
+  "Air Bike Warm-up",
+  "Elliptical Warm-up",
+  "Bike Warm-up",
+  "Treadmill Warm-up",
+  "Cardio Warm-up",
+]
+/** Jogging-based warm-ups, skipped for knee/ankle pain. */
+const IMPACT_WARMUP_RE = /^(cardio warm-?up|treadmill warm-?up)$/i
+
+export const MIN_WARMUP_DRILLS = 2
+export const MAX_WARMUP_DRILLS = 4
+export const FALLBACK_WARMUP_DRILLS = 3
+export const MIN_WARMUP_CARDIO_SEC = 120
+export const MAX_WARMUP_CARDIO_SEC = 600
+
 const CONDITIONING_NAME_RE =
   /jump rope|skipping rope|jumping jacks?|high knees|burpee|\bsled\b|battle rope|assault bike|air bike|finisher|conditioning|metcon|mountain climber/i
 // Plyometric / ballistic / Olympic. Kettlebell swings are deliberately NOT
@@ -173,9 +232,17 @@ function looseKey(name: string): string {
   return name.toLowerCase().trim().replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ")
 }
 
+const WARMUP_NAME_KEYS = new Set(
+  [...Object.keys(WARMUP_DRILLS), ...WARMUP_CARDIO].map((n) => looseKey(n)),
+)
+
 export function isWarmup(ex: Ex, cat?: RulesCatalogEntry | null): boolean {
+  const pattern = str(cat?.movement_pattern)
   return (
-    WARMUP_RE.test(str(ex.name)) || str(cat?.movement_pattern) === "cardio_warmup"
+    WARMUP_RE.test(str(ex.name)) ||
+    pattern === "cardio_warmup" ||
+    pattern === "warmup_mobility" ||
+    WARMUP_NAME_KEYS.has(looseKey(str(ex.name)))
   )
 }
 
@@ -339,6 +406,248 @@ export function plyoBlockReason(ctx: RulesContext): string | null {
   if (/beginner|novice/i.test(str(ctx.experience_level))) return "beginner"
   if (/hypertrophy/i.test(str(ctx.goal))) return "hypertrophy goal"
   return null
+}
+
+// ── Warm-up ────────────────────────────────────────────────────────────────
+
+type WarmupCtx = {
+  pain: Set<Region>
+  protectedNames: Set<string>
+  catalogByKey: Map<string, RulesCatalogEntry>
+  equipment: Set<string>
+  shortSession: boolean
+}
+
+function isCardioEntry(cat: RulesCatalogEntry | null | undefined): boolean {
+  return cat?.modality === "cardio" || str(cat?.movement_pattern).startsWith("cardio")
+}
+
+/** Catalog warm-up entry for `name` that this athlete can do, or null + why not. */
+function usableWarmup(
+  name: string,
+  wantCardio: boolean,
+  ctx: WarmupCtx,
+): { cat: RulesCatalogEntry | null; why: string | null } {
+  const cat = ctx.catalogByKey.get(looseKey(name)) ?? null
+  if (!cat || !isWarmup({ name: cat.name }, cat)) return { cat: null, why: "not a library warm-up" }
+  if (isCardioEntry(cat) !== wantCardio) return { cat: null, why: wantCardio ? "not cardio" : "is cardio" }
+  if (ctx.protectedNames.has(looseKey(cat.name))) return { cat, why: null }
+  const equip = str(cat.equipment_required).toLowerCase() || "bodyweight"
+  if (!ctx.equipment.has(equip)) return { cat: null, why: `needs ${equip}` }
+  const tags = Array.isArray(cat.contraindication_tags) ? cat.contraindication_tags : []
+  const hit = tags.flatMap((t) => TAG_REGIONS[t] ?? []).filter((r) => ctx.pain.has(r))
+  if (hit.length) return { cat: null, why: `${hit[0]} pain flag` }
+  if (wantCardio && IMPACT_WARMUP_RE.test(cat.name) && (ctx.pain.has("knee") || ctx.pain.has("ankle"))) {
+    return { cat: null, why: `${ctx.pain.has("knee") ? "knee" : "ankle"} pain flag` }
+  }
+  return { cat, why: null }
+}
+
+/** Which body regions the day's main work loads. */
+function dayRegions(main: Ex[], ctx: WarmupCtx): { lower: boolean; upper: boolean } {
+  let lower = false
+  let upper = false
+  for (const ex of main) {
+    const cat = ctx.catalogByKey.get(looseKey(str(ex.name))) ?? null
+    const pattern = classifyPattern(ex, cat)
+    if (pattern === "cardio") {
+      const name = str(ex.name)
+      if (/swim/i.test(name)) upper = true
+      else if (/\brow/i.test(name)) {
+        lower = true
+        upper = true
+      } else lower = true
+    } else if (pattern === "squat" || pattern === "hinge" || pattern === "lunge") {
+      lower = true
+    } else if (pattern !== "core" && pattern !== "carry" && pattern !== "other") {
+      upper = true
+    }
+  }
+  return { lower, upper }
+}
+
+function drillRow(cat: RulesCatalogEntry): Ex {
+  const spec = WARMUP_DRILLS[cat.name]
+  const band = str(cat.equipment_required).toLowerCase() === "bands"
+  return {
+    name: cat.name,
+    modality: "strength",
+    sets: 1,
+    reps: spec?.reps ?? "10",
+    weight_guidance: band ? "light band" : "bodyweight",
+    notes: spec?.cue ?? "",
+    target_duration_seconds: null,
+    target_distance: null,
+    distance_unit: null,
+    is_interval: false,
+    target_splits: null,
+  }
+}
+
+function cardioWarmupRow(cat: RulesCatalogEntry, seconds: number): Ex {
+  return {
+    name: cat.name,
+    modality: "cardio",
+    sets: 1,
+    reps: "—",
+    weight_guidance: "easy",
+    notes: "Easy pace — just getting warm",
+    target_duration_seconds: seconds,
+    target_distance: null,
+    distance_unit: null,
+    is_interval: false,
+    target_splits: null,
+  }
+}
+
+function warmupSeconds(minutes: unknown, ctx: WarmupCtx): number {
+  const m = Number(minutes)
+  const sec = Number.isFinite(m) && m > 0 ? Math.round(m * 60) : ctx.shortSession ? 180 : 300
+  return Math.min(Math.max(sec, MIN_WARMUP_CARDIO_SEC), MAX_WARMUP_CARDIO_SEC)
+}
+
+/**
+ * Prepend the day's warm-up: the model's `warmup` object
+ * ({ cardio, cardio_minutes, drills }) expanded into rows, plus any warm-up
+ * rows already in `exercises` (e.g. the Cardio Warm-up interval days get).
+ * Missing pieces are filled from the catalog to suit the day's work:
+ * one light cardio (not on cardio-led days, which start easy anyway) and
+ * 2–4 dynamic drills. Drills that load a painful area or need missing
+ * equipment are dropped.
+ */
+export function applyWarmup(
+  day: Ex,
+  dayIndex: number,
+  ctx: WarmupCtx,
+  dayLabel: string,
+  fixes: string[],
+): Ex[] {
+  const exercises = (Array.isArray(day.exercises) ? day.exercises : []) as Ex[]
+  const catOf = (ex: Ex) => ctx.catalogByKey.get(looseKey(str(ex.name))) ?? null
+  const main = exercises.filter((ex) => !isWarmup(ex, catOf(ex)))
+  if (!main.length) return exercises
+  const existing = exercises.filter((ex) => isWarmup(ex, catOf(ex)))
+  const spec = (day.warmup && typeof day.warmup === "object" ? day.warmup : {}) as Ex
+
+  // ── Cardio: an existing row wins, then the model's pick, then a fallback.
+  let cardio: Ex | null = null
+  for (const ex of existing) {
+    const cat = catOf(ex)
+    const isCardioRow = ex.modality === "cardio" || isCardioEntry(cat)
+    if (!isCardioRow || cardio) continue
+    const name = str(ex.name)
+    const { why } = cat ? usableWarmup(name, true, ctx) : { why: null }
+    if (why) fixes.push(`${dayLabel}: Removed ${name} from warm-up (${why})`)
+    else cardio = ex
+  }
+  const specCardio = str(spec.cardio).trim()
+  if (!cardio && specCardio && !/^(none|null)$/i.test(specCardio)) {
+    const { cat, why } = usableWarmup(specCardio, true, ctx)
+    if (cat) cardio = cardioWarmupRow(cat, warmupSeconds(spec.cardio_minutes, ctx))
+    else fixes.push(`${dayLabel}: Skipped warm-up ${specCardio} (${why})`)
+  }
+
+  const regions = dayRegions(main, ctx)
+  const firstMain = main[0]
+  const cardioLed = firstMain != null && (firstMain.modality === "cardio" || isCardioEntry(catOf(firstMain)))
+  // Intervals and tempo work always get a proper 10-minute easy warm-up.
+  const hard = main.find(
+    (ex) => ex.is_interval === true || /interval|^tempo run$/i.test(str(ex.name)),
+  )
+  const added: string[] = []
+  if (!cardio && (!cardioLed || hard)) {
+    const hardName = str(hard?.name)
+    const order = hard
+      ? /\brow/i.test(hardName)
+        ? ["Rower Warm-up", ...WARMUP_CARDIO]
+        : /ride|bike|cycl/i.test(hardName)
+          ? WARMUP_CARDIO
+          : ["Cardio Warm-up", ...WARMUP_CARDIO]
+      : regions.upper && !regions.lower
+        ? WARMUP_CARDIO_UPPER
+        : regions.lower
+          ? WARMUP_CARDIO
+          : WARMUP_CARDIO_UPPER
+    for (const name of order) {
+      const { cat } = usableWarmup(name, true, ctx)
+      if (!cat) continue
+      cardio = cardioWarmupRow(cat, hard ? MAX_WARMUP_CARDIO_SEC : warmupSeconds(spec.cardio_minutes, ctx))
+      added.push(`${cat.name} ${Math.round(Number(cardio.target_duration_seconds) / 60)} min`)
+      break
+    }
+  }
+
+  // ── Drills: existing rows, then the model's list, deduped and vetted.
+  const drills: Ex[] = []
+  const seen = new Set<string>()
+  const keep = (row: Ex) => {
+    const key = looseKey(str(row.name))
+    if (seen.has(key)) return
+    seen.add(key)
+    if (drills.length >= MAX_WARMUP_DRILLS) {
+      fixes.push(`${dayLabel}: Removed ${str(row.name)} from warm-up (max ${MAX_WARMUP_DRILLS} drills)`)
+      return
+    }
+    drills.push(row)
+  }
+  for (const ex of existing) {
+    const cat = catOf(ex)
+    if (ex.modality === "cardio" || isCardioEntry(cat)) continue
+    const name = str(ex.name)
+    const { why } = cat ? usableWarmup(name, false, ctx) : { why: null }
+    if (why) {
+      seen.add(looseKey(name))
+      fixes.push(`${dayLabel}: Removed ${name} from warm-up (${why})`)
+      continue
+    }
+    const sets = Number(ex.sets)
+    keep(Number.isFinite(sets) && sets > 2 ? { ...ex, sets: 2 } : ex)
+  }
+  const specDrills = Array.isArray(spec.drills) ? spec.drills : []
+  for (const raw of specDrills) {
+    const name = str(typeof raw === "object" && raw ? (raw as Ex).name : raw).trim()
+    if (!name || seen.has(looseKey(name))) continue
+    const { cat, why } = usableWarmup(name, false, ctx)
+    if (!cat) {
+      seen.add(looseKey(name))
+      fixes.push(`${dayLabel}: Skipped warm-up ${name} (${why})`)
+      continue
+    }
+    keep(drillRow(cat))
+  }
+
+  if (drills.length < MIN_WARMUP_DRILLS) {
+    const wanted: WarmupRegion[] =
+      regions.lower && !regions.upper
+        ? ["lower", "full", "lower", "lower"]
+        : regions.upper && !regions.lower
+          ? ["upper", "full", "upper", "upper"]
+          : ["full", "lower", "upper", "lower"]
+    const byRegion = (region: WarmupRegion) => {
+      const names = Object.keys(WARMUP_DRILLS).filter((n) => WARMUP_DRILLS[n].region === region)
+      // Rotate by day so the same lower day doesn't repeat one list all week.
+      const shift = names.length ? dayIndex % names.length : 0
+      return [...names.slice(shift), ...names.slice(0, shift)]
+    }
+    for (const region of wanted) {
+      if (drills.length >= FALLBACK_WARMUP_DRILLS) break
+      const pool = [...byRegion(region), ...byRegion("full"), ...byRegion("lower"), ...byRegion("upper")]
+      for (const name of pool) {
+        if (seen.has(looseKey(name))) continue
+        const { cat } = usableWarmup(name, false, ctx)
+        if (!cat) continue
+        seen.add(looseKey(name))
+        drills.push(drillRow(cat))
+        added.push(cat.name)
+        break
+      }
+    }
+  }
+
+  if (added.length) {
+    fixes.push(`${dayLabel}: Added warm-up: ${added.join(", ")}`)
+  }
+  return [...(cardio ? [cardio] : []), ...drills, ...main]
 }
 
 // ── Session repair ─────────────────────────────────────────────────────────
@@ -623,18 +932,27 @@ export function repairProgram(
     catalogByKey: new Map(cat.map((c) => [looseKey(c.name), c])),
     equipment: allowedEquipment(context.equipment),
   }
+  const warmCtx: WarmupCtx = {
+    pain: ctx.pain,
+    protectedNames: ctx.protectedNames,
+    catalogByKey: ctx.catalogByKey,
+    equipment: ctx.equipment,
+    shortSession: /\b(20|25|30)\b/.test(str(context.session_length)),
+  }
   const weeks = Array.isArray(program?.weeks) ? (program.weeks as Ex[]) : []
   const newWeeks = weeks.map((week) => {
     const days = Array.isArray(week?.days) ? (week.days as Ex[]) : []
     return {
       ...week,
-      days: days.map((day) => {
-        const exercises = Array.isArray(day?.exercises) ? (day.exercises as Ex[]) : []
-        if (!exercises.length) return day
+      days: days.map((day, dayIndex) => {
+        if (!day || typeof day !== "object") return day
+        const { warmup: _warmup, ...rest } = day
         const label = `Day ${str(day.day_number) || "?"}`
+        const exercises = applyWarmup(day, dayIndex, warmCtx, label, fixes)
+        if (!exercises.length) return rest
         const res = repairSession(exercises, ctx, label, fixes)
         if (res.shortfall) shortfalls.push(res.shortfall)
-        return { ...day, exercises: res.exercises }
+        return { ...rest, exercises: res.exercises }
       }),
     }
   })

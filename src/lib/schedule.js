@@ -3,6 +3,7 @@
  * Pure apart from exerciseProgress (also pure; lives with the logging code).
  */
 import { exerciseProgress } from './logging'
+import { mainExercises } from './warmup'
 import { mondayOf, toDateKey } from './dates'
 
 /**
@@ -33,14 +34,15 @@ export function buildScheduledProgress(
     const exercises = workoutDetails?.[sw.workout_id]?.exercises ?? []
     let done = 0
     let total = 0
-    for (const we of exercises) {
+    // Warm-ups are optional, so they don't count toward done/total.
+    for (const we of mainExercises(exercises)) {
       const weLogs = logsByWe.get(we.id) ?? []
       const weSplits = weLogs.flatMap((l) => splitsByLog.get(l.id) ?? [])
       const p = exerciseProgress(we, weLogs, weSplits)
       done += p.done
       total += p.total
     }
-    byId.set(sw.id, { done, total, exerciseCount: exercises.length })
+    byId.set(sw.id, { done, total, exerciseCount: mainExercises(exercises).length })
   }
   return byId
 }

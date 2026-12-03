@@ -29,6 +29,12 @@ import {
 import { logWeightIn } from '../lib/progress'
 import { formatDateKey } from '../lib/dates'
 import { notesByWorkoutExercise } from '../lib/notes'
+import {
+  isWarmupExercise,
+  mainExercises,
+  splitLeadingWarmup,
+  warmupMinutes,
+} from '../lib/warmup'
 import ExerciseNoteSheet from './ExerciseNoteSheet'
 import ExercisePickerSheet from './ExercisePickerSheet'
 import {
@@ -196,6 +202,127 @@ function NotePreview({ note }) {
   )
 }
 
+function warmupLabel(we) {
+  if (isCardioExercise(we)) {
+    const parts = []
+    if (we.target_duration_seconds != null) {
+      parts.push(formatDuration(we.target_duration_seconds))
+    }
+    if (we.target_distance != null) {
+      parts.push(formatDistance(we.target_distance, we.distance_unit || 'mi'))
+    }
+    parts.push(we.weight_guidance || 'easy')
+    return parts.join(' · ')
+  }
+  const sets = Number(we.sets) || 1
+  return sets > 1 ? `${sets} × ${we.reps}` : String(we.reps ?? '')
+}
+
+/**
+ * The leading warm-up rows as one compact checklist: tap the circle to log
+ * an item as prescribed, tap it again to open the normal logger and edit.
+ */
+function WarmupBlock({
+  warmup,
+  logs,
+  logSplits,
+  notesMap,
+  onQuickLog,
+  onLogExercise,
+  quickLoggingId,
+  onOpenNote,
+  renderExerciseExtras,
+}) {
+  const doneCount = warmup.filter((we) =>
+    isExerciseFullyLogged(we, logs, logSplits),
+  ).length
+  return (
+    <section
+      aria-labelledby="warmup-heading"
+      className="mb-3 rounded border border-orange-dim/40 bg-surface px-3 py-3"
+    >
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 id="warmup-heading" className="font-display font-medium">
+          Warm-up
+        </h2>
+        <span className="font-mono text-xs tabular-nums text-muted">
+          ~{warmupMinutes(warmup)} min · {doneCount}/{warmup.length} done
+        </span>
+      </div>
+      <p className="mt-0.5 text-xs text-muted">
+        Easy cardio, then dynamic stretches. Doesn’t count toward finishing the
+        workout.
+      </p>
+      <ul className="mt-1 divide-y divide-orange-dim/20">
+        {warmup.map((we) => {
+          const name = we.exercise?.name ?? 'Warm-up'
+          const done = isExerciseFullyLogged(we, logs, logSplits)
+          const pending = isPendingExercise(we)
+          const saving = quickLoggingId === we.id
+          const note = noteFor(we, notesMap, logs)
+          return (
+            <li key={we.id} className="flex items-start gap-3 py-2">
+              <button
+                type="button"
+                disabled={pending || quickLoggingId != null}
+                onClick={() =>
+                  done || !onQuickLog ? onLogExercise(we.id) : onQuickLog(we)
+                }
+                aria-label={done ? `Edit ${name}` : `Mark ${name} done`}
+                className={[
+                  'flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 disabled:opacity-60',
+                  done
+                    ? 'border-success-border bg-surface-alt text-success'
+                    : 'border-orange-dim/60 text-muted hover:border-orange',
+                ].join(' ')}
+              >
+                {done ? (
+                  <Check aria-hidden className="h-5 w-5" />
+                ) : saving ? (
+                  <span aria-hidden className="text-xs">…</span>
+                ) : null}
+              </button>
+              <div className="min-w-0 flex-1 pt-0.5">
+                <div
+                  className={[
+                    'text-sm font-medium',
+                    done ? 'text-muted line-through decoration-ink/30' : '',
+                  ].join(' ')}
+                >
+                  {name}
+                </div>
+                <div className="text-xs text-muted">{warmupLabel(we)}</div>
+                {we.notes ? (
+                  <div className="text-xs text-muted">{we.notes}</div>
+                ) : null}
+                {renderExerciseExtras ? renderExerciseExtras(we) : null}
+                <NotePreview note={note} />
+              </div>
+              {onOpenNote && !pending ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenNote(we.id)}
+                  className={[
+                    'flex h-11 w-11 shrink-0 items-center justify-center rounded',
+                    note.exists
+                      ? 'bg-ink/15 text-ink ring-1 ring-ink/20'
+                      : 'text-muted hover:bg-ink/10 hover:text-ink',
+                  ].join(' ')}
+                  aria-label={
+                    note.exists ? `Edit note for ${name}` : `Add note for ${name}`
+                  }
+                >
+                  <NotebookPen aria-hidden className="h-4 w-4" />
+                </button>
+              ) : null}
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
 function prescribeLabel(we) {
   if (isCardioExercise(we)) {
     if (we.is_interval) {
@@ -237,6 +364,9 @@ export default function WorkoutDetail({
   onBack,
   backLabel = 'Calendar',
   onLogExercise,
+  // One-tap "Done" for warm-up rows (App.handleQuickLogWarmup).
+  onQuickLogWarmup = null,
+  quickLoggingId = null,
   // Athlete notes (see ExerciseNoteSheet). onSaveNote/onDeleteNote throw on
   // failure so the sheet can stay open.
   exerciseNotes = [],
@@ -285,16 +415,26 @@ export default function WorkoutDetail({
     noteOpenId != null ? exercises.find((we) => we.id === noteOpenId) : null
   const openNote = noteExercise ? noteFor(noteExercise, notesMap, logs) : null
 
+  // Warm-ups are optional: they don't count toward progress or completion.
+  const countedExercises = mainExercises(exercises)
   let doneUnits = 0
   let totalUnits = 0
-  for (const we of exercises) {
+  for (const we of countedExercises) {
     const { done, total } = exerciseProgress(we, logs, logSplits)
     doneUnits += done
     totalUnits += total
   }
   const allDone =
     status === 'completed' ||
-    exercises.every((we) => isExerciseFullyLogged(we, logs, logSplits))
+    countedExercises.every((we) => isExerciseFullyLogged(we, logs, logSplits))
+  // Outside edit mode the leading warm-ups render as one checklist card; in
+  // edit mode every row is a normal card so swap/sets/reorder still work.
+  const { warmup, rest } = splitLeadingWarmup(exercises)
+  const listed = editing ? exercises : rest
+  const numberOf = new Map()
+  for (const we of exercises) {
+    if (!isWarmupExercise(we)) numberOf.set(we.id, numberOf.size + 1)
+  }
   const exerciseIds = new Set(exercises.map((we) => we.id))
   const anyLogged = logs.some((l) => exerciseIds.has(l.workout_exercise_id))
   const canFinish =
@@ -446,8 +586,23 @@ export default function WorkoutDetail({
         </p>
       ) : null}
 
+      {!editing && warmup.length ? (
+        <WarmupBlock
+          warmup={warmup}
+          logs={logs}
+          logSplits={logSplits}
+          notesMap={notesMap}
+          onQuickLog={onQuickLogWarmup}
+          onLogExercise={onLogExercise}
+          quickLoggingId={quickLoggingId}
+          onOpenNote={onSaveNote ? setNoteOpenId : null}
+          renderExerciseExtras={renderExerciseExtras}
+        />
+      ) : null}
+
       <ul className="space-y-3">
-        {exercises.map((we, index) => {
+        {listed.map((we) => {
+          const index = exercises.indexOf(we)
           const cardio = isCardioExercise(we)
           const { done, total } = exerciseProgress(we, logs, logSplits)
           const exerciseDone = isExerciseFullyLogged(we, logs, logSplits)
@@ -469,7 +624,9 @@ export default function WorkoutDetail({
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="text-xs text-muted">
-                    {cardio ? 'Cardio' : 'Exercise'} {index + 1}
+                    {numberOf.has(we.id)
+                      ? `${cardio ? 'Cardio' : 'Exercise'} ${numberOf.get(we.id)}`
+                      : 'Warm-up'}
                   </div>
                   <div className="font-display font-medium">
                     {we.exercise?.name ?? 'Exercise'}

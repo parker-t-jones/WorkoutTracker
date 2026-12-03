@@ -1,6 +1,7 @@
 import { supabase } from './supabase'
 import { computePace, convertWeight } from './units'
 import { workSplitNumbers, countLoggedWorkSplits } from './intervals'
+import { mainExercises } from './warmup'
 
 function assertSupabase() {
   if (!supabase) {
@@ -524,10 +525,12 @@ export async function updateExercisePain({
   return data ?? []
 }
 
-/** True when each workout_exercise has enough logged work. */
+/** True when each workout_exercise has enough logged work (warm-ups optional). */
 export function isWorkoutFullyLogged(exercises, logs, logSplits = []) {
   if (!exercises?.length) return false
-  return exercises.every((we) => isExerciseFullyLogged(we, logs, logSplits))
+  return mainExercises(exercises).every((we) =>
+    isExerciseFullyLogged(we, logs, logSplits),
+  )
 }
 
 export function loggedCountFor(logs, workoutExerciseId) {

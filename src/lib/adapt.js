@@ -1,5 +1,6 @@
 import { countLoggedWorkSplits, workSplitNumbers } from './intervals'
 import { athleteEditSummary } from './workoutEditing'
+import { isWarmupExercise } from './warmup'
 
 /**
  * @typedef {'substitute' | 'skip' | 'progress' | 'hold' | 'reduce_volume'} AdaptDecision
@@ -501,6 +502,9 @@ export function buildPriorWeekAdaptation({
   for (const { workout, exercises } of weekWorkouts) {
     if (!workout) continue
     const dayExercises = []
+    // The day's warm-up, in the compact form generate-program writes
+    // (warm-up rows aren't progressed or graded; the model writes a fresh one).
+    const warmup = { cardio: null, cardio_minutes: null, drills: [] }
 
     for (const we of exercises ?? []) {
       const name = we.exercise?.name ?? 'Exercise'
@@ -510,6 +514,25 @@ export function buildPriorWeekAdaptation({
         we.exercise?.modality === 'cardio' ? 'cardio' : 'strength'
       const prescribedSets = Number(we.sets) || 0
       const weLogs = (logs ?? []).filter((l) => l.workout_exercise_id === we.id)
+      const isWarm = isWarmupExercise(we)
+      if (isWarm) {
+        if (modality === 'cardio' && !warmup.cardio) {
+          warmup.cardio = name
+          warmup.cardio_minutes =
+            we.target_duration_seconds != null
+              ? Math.round(Number(we.target_duration_seconds) / 60)
+              : null
+        } else if (modality !== 'cardio') {
+          warmup.drills.push(name)
+        }
+        // Only a warm-up the athlete flagged or wrote about reaches the
+        // performance summary (so a painful drill gets dropped); skipping
+        // the warm-up must not read as "skip / reduce volume".
+        const note = noteByWe.get(we.id)
+        if (!weLogs.some((l) => l.pain_flag) && !note?.is_pain && !note?.note) {
+          continue
+        }
+      }
       const intervalMeta = analyzeIntervalSplits(we, weLogs, logSplits)
 
       let unitsPrescribed = prescribedSets
@@ -585,6 +608,7 @@ export function buildPriorWeekAdaptation({
           sample_distance: we.target_distance ?? null,
           sample_distance_unit: we.distance_unit ?? null,
           sample_splits: we.target_splits ?? null,
+          is_warmup: isWarm,
         })
       }
 
@@ -618,6 +642,7 @@ export function buildPriorWeekAdaptation({
         agg.athlete_edits.push(editText)
       }
 
+      if (isWarm) continue
       dayExercises.push({
         name,
         sets: prescribedSets,
@@ -639,6 +664,7 @@ export function buildPriorWeekAdaptation({
     priorDays.push({
       day_number: workout.day_number,
       focus: workout.focus,
+      ...(warmup.cardio || warmup.drills.length ? { warmup } : {}),
       exercises: dayExercises,
     })
   }
@@ -712,6 +738,8 @@ export function buildPriorWeekAdaptation({
       prior_distance: agg.sample_distance,
       prior_distance_unit: agg.sample_distance_unit,
       prior_splits: agg.sample_splits,
+      // A warm-up drill reaches here only when flagged — the model drops it.
+      ...(agg.is_warmup ? { warmup: true } : {}),
     }
 
     decisions.push(row)

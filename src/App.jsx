@@ -50,7 +50,9 @@ import {
   updateExerciseRpe,
   updateExercisePain,
   isCardioExercise,
+  parsePrescribedReps,
 } from './lib/logging'
+import { getDistanceUnit } from './lib/units'
 import {
   saveExerciseNote,
   deleteExerciseNote,
@@ -182,6 +184,7 @@ export default function App() {
   const [logError, setLogError] = useState(null)
   const [justCompleted, setJustCompleted] = useState(false)
   const [finishingWorkout, setFinishingWorkout] = useState(false)
+  const [quickLoggingId, setQuickLoggingId] = useState(null)
   const [signOutError, setSignOutError] = useState(null)
   // User id whose data is loaded/loading. Auth events for the same user
   // (SIGNED_IN re-emitted on tab refocus, USER_UPDATED) must not remount the
@@ -896,6 +899,92 @@ export default function App() {
     }
   }
 
+  /**
+   * One-tap "Done" for a warm-up row: logs it as prescribed (every drill set
+   * at the prescribed reps with no weight; cardio at its target time or
+   * distance). Tapping the logged row later opens the normal logger to edit.
+   */
+  async function handleQuickLogWarmup(we) {
+    const scheduled = getScheduledBundle(scheduledId)
+    if (!scheduled || !we?.id || quickLoggingId) return
+    if (!session?.user?.id) {
+      setLogError('Not signed in')
+      return
+    }
+    if (isCardioExercise(we) && we.is_interval) {
+      openLog(we.id)
+      return
+    }
+    setQuickLoggingId(we.id)
+    setLogError(null)
+    let current = logs
+    let completedNow = false
+    const keep = ({ log, completed, warning }) => {
+      current = [...current.filter((l) => l.id !== log.id), log]
+      setLogs((prev) => [...prev.filter((l) => l.id !== log.id), log])
+      if (warning) setLogError(warning)
+      if (completed) completedNow = true
+    }
+    try {
+      if (isCardioExercise(we)) {
+        const existing = current.find((l) => l.workout_exercise_id === we.id)
+        const distance = we.target_distance != null ? Number(we.target_distance) : null
+        keep(
+          await saveCardioLog({
+            scheduledWorkoutId: scheduled.id,
+            workoutExerciseId: we.id,
+            actualDurationSeconds:
+              we.target_duration_seconds != null
+                ? Number(we.target_duration_seconds)
+                : distance == null
+                  ? 300
+                  : null,
+            actualDistance: distance,
+            distanceUnit: we.distance_unit || getDistanceUnit(),
+            exercises: scheduled.exercises,
+            existingLogs: current,
+            logSplits,
+            existingLogId: existing?.id ?? null,
+          }),
+        )
+      } else {
+        const reps = parsePrescribedReps(we.reps)
+        const sets = Math.max(1, Number(we.sets) || 1)
+        for (let setNumber = 1; setNumber <= sets; setNumber++) {
+          const done = current.some(
+            (l) => l.workout_exercise_id === we.id && l.set_number === setNumber,
+          )
+          if (done) continue
+          keep(
+            await saveSetLog({
+              scheduledWorkoutId: scheduled.id,
+              workoutExerciseId: we.id,
+              setNumber,
+              actualReps: reps,
+              actualWeight: null,
+              exercises: scheduled.exercises,
+              existingLogs: current,
+              logSplits,
+            }),
+          )
+        }
+      }
+      if (completedNow) {
+        setScheduledWorkouts((prev) =>
+          prev.map((sw) =>
+            sw.id === scheduled.id ? { ...sw, status: 'completed' } : sw,
+          ),
+        )
+        setJustCompleted(true)
+      }
+    } catch (err) {
+      console.error(err)
+      setLogError(err.message || 'Could not save the warm-up — try again')
+    } finally {
+      setQuickLoggingId(null)
+    }
+  }
+
   async function handleFinishWorkout() {
     const scheduled = getScheduledBundle(scheduledId)
     if (!scheduled || finishingWorkout) return
@@ -1479,6 +1568,8 @@ export default function App() {
         onBack={backToCalendar}
         backLabel={workoutReturnView === 'history' ? 'History' : 'Calendar'}
         onLogExercise={openLog}
+        onQuickLogWarmup={handleQuickLogWarmup}
+        quickLoggingId={quickLoggingId}
         exerciseNotes={exerciseNotes}
         onSaveNote={handleSaveNote}
         onDeleteNote={handleDeleteNote}

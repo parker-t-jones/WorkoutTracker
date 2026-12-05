@@ -180,6 +180,18 @@ function noteFor(we, notesMap, logs) {
   }
 }
 
+/** A button, or (read-only demo) the same chip as plain text. */
+function Tappable({ readOnly, onClick, className, children, ...rest }) {
+  if (readOnly) {
+    return <span className={className}>{children}</span>
+  }
+  return (
+    <button type="button" onClick={onClick} className={className} {...rest}>
+      {children}
+    </button>
+  )
+}
+
 function NotePreview({ note }) {
   if (!note.exists) return null
   return (
@@ -232,6 +244,7 @@ function WarmupBlock({
   quickLoggingId,
   onOpenNote,
   renderExerciseExtras,
+  readOnly = false,
 }) {
   const doneCount = warmup.filter((we) =>
     isExerciseFullyLogged(we, logs, logSplits),
@@ -262,26 +275,41 @@ function WarmupBlock({
           const note = noteFor(we, notesMap, logs)
           return (
             <li key={we.id} className="flex items-start gap-3 py-2">
-              <button
-                type="button"
-                disabled={pending || quickLoggingId != null}
-                onClick={() =>
-                  done || !onQuickLog ? onLogExercise(we.id) : onQuickLog(we)
-                }
-                aria-label={done ? `Edit ${name}` : `Mark ${name} done`}
-                className={[
-                  'flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 disabled:opacity-60',
-                  done
-                    ? 'border-success-border bg-surface-alt text-success'
-                    : 'border-orange-dim/60 text-muted hover:border-orange',
-                ].join(' ')}
-              >
-                {done ? (
-                  <Check aria-hidden className="h-5 w-5" />
-                ) : saving ? (
-                  <span aria-hidden className="text-xs">…</span>
-                ) : null}
-              </button>
+              {readOnly ? (
+                <span
+                  role="img"
+                  aria-label={done ? `${name} done` : `${name} not done`}
+                  className={[
+                    'flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2',
+                    done
+                      ? 'border-success-border bg-surface-alt text-success'
+                      : 'border-orange-dim/60 text-muted',
+                  ].join(' ')}
+                >
+                  {done ? <Check aria-hidden className="h-5 w-5" /> : null}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={pending || quickLoggingId != null}
+                  onClick={() =>
+                    done || !onQuickLog ? onLogExercise(we.id) : onQuickLog(we)
+                  }
+                  aria-label={done ? `Edit ${name}` : `Mark ${name} done`}
+                  className={[
+                    'flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 disabled:opacity-60',
+                    done
+                      ? 'border-success-border bg-surface-alt text-success'
+                      : 'border-orange-dim/60 text-muted hover:border-orange',
+                  ].join(' ')}
+                >
+                  {done ? (
+                    <Check aria-hidden className="h-5 w-5" />
+                  ) : saving ? (
+                    <span aria-hidden className="text-xs">…</span>
+                  ) : null}
+                </button>
+              )}
               <div className="min-w-0 flex-1 pt-0.5">
                 <div
                   className={[
@@ -388,6 +416,8 @@ export default function WorkoutDetail({
   libraryError = null,
   onLoadLibrary = null,
   equipmentAllowed = null,
+  // Public demo: everything is shown, nothing can be logged or changed.
+  readOnly = false,
 }) {
   const { workout, exercises, date, status } = scheduled
   const [noteOpenId, setNoteOpenId] = useState(null)
@@ -576,7 +606,9 @@ export default function WorkoutDetail({
 
       {(justCompleted || allDone) && (
         <p className="mb-4 rounded border border-success-border/55 bg-surface-alt px-3 py-3 text-sm text-success">
-          Workout complete — nice work. Tap any item to edit.
+          {readOnly
+            ? 'Workout complete.'
+            : 'Workout complete — nice work. Tap any item to edit.'}
         </p>
       )}
 
@@ -595,8 +627,9 @@ export default function WorkoutDetail({
           onQuickLog={onQuickLogWarmup}
           onLogExercise={onLogExercise}
           quickLoggingId={quickLoggingId}
-          onOpenNote={onSaveNote ? setNoteOpenId : null}
+          onOpenNote={onSaveNote && !readOnly ? setNoteOpenId : null}
           renderExerciseExtras={renderExerciseExtras}
+          readOnly={readOnly}
         />
       ) : null}
 
@@ -652,9 +685,9 @@ export default function WorkoutDetail({
                       {!cardio ? (
                         <div className="flex flex-wrap gap-1.5">
                           {logged.slice(0, we.sets).map((l) => (
-                            <button
+                            <Tappable
                               key={l.id}
-                              type="button"
+                              readOnly={readOnly}
                               onClick={() =>
                                 onLogExercise(we.id, { editLogId: l.id })
                               }
@@ -665,26 +698,26 @@ export default function WorkoutDetail({
                               {l.actual_weight != null
                                 ? `x${roundWeight(logWeightIn(l, weightUnit))}`
                                 : ''}
-                            </button>
+                            </Tappable>
                           ))}
                         </div>
                       ) : we.is_interval ? (
                         <div className="flex flex-wrap gap-1.5">
                           {splits.map((s) => (
-                            <button
+                            <Tappable
                               key={s.id}
-                              type="button"
+                              readOnly={readOnly}
                               onClick={() => onLogExercise(we.id)}
                               className="rounded border border-success-border/55 bg-surface-alt px-2 py-1 font-mono text-xs tabular-nums text-success"
                             >
                               #{s.split_number}
                               {s.pace ? `: ${s.pace}` : ''}
-                            </button>
+                            </Tappable>
                           ))}
                         </div>
                       ) : logged[0] ? (
-                        <button
-                          type="button"
+                        <Tappable
+                          readOnly={readOnly}
                           onClick={() => onLogExercise(we.id)}
                           className="rounded border border-success-border/55 bg-surface-alt px-2 py-1 font-mono text-xs tabular-nums text-success"
                         >
@@ -694,9 +727,13 @@ export default function WorkoutDetail({
                           {logged[0].actual_distance != null
                             ? ` · ${formatDistance(logged[0].actual_distance, logged[0].distance_unit || 'mi')}`
                             : ''}
-                        </button>
+                        </Tappable>
                       ) : null}
-                      {exerciseDone ? (
+                      {readOnly ? (
+                        rpe != null ? (
+                          <div className="text-xs text-muted">RPE {rpe}</div>
+                        ) : null
+                      ) : exerciseDone ? (
                         <button
                           type="button"
                           onClick={() =>
@@ -712,7 +749,7 @@ export default function WorkoutDetail({
                     </div>
                   )}
                 </div>
-                {editing ? null : (
+                {editing || readOnly ? null : (
                 <div className="flex w-[5.75rem] shrink-0 flex-col items-stretch gap-2">
                   <button
                     type="button"

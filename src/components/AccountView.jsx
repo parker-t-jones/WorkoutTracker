@@ -28,6 +28,9 @@ export default function AccountView({
   onAccountDeleted,
   /** Hidden for coached athletes: proposals come from the AI trainer. */
   showProposals = true,
+  /** Public demo: no coach links, proposals or account deletion. */
+  readOnly = false,
+  onCreateAccount = null,
 }) {
   const [pendingCount, setPendingCount] = useState(null)
   const [theme, setTheme] = useState(() => resolveTheme())
@@ -36,6 +39,7 @@ export default function AccountView({
   const [signingOut, setSigningOut] = useState(false)
 
   useEffect(() => {
+    if (readOnly) return undefined
     let cancelled = false
     countPendingProposals()
       .then((n) => {
@@ -47,7 +51,7 @@ export default function AccountView({
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [readOnly])
 
   useEffect(() => {
     function onThemeChange(e) {
@@ -95,7 +99,27 @@ export default function AccountView({
         <div className="mt-1 text-sm font-medium">{email || '—'}</div>
       </div>
 
-      <AthleteCoachCard onLinksChange={onCoachLinksChange} />
+      {readOnly ? (
+        <div className="mt-4 rounded border border-orange-dim/40 bg-surface px-4 py-4">
+          <div className="text-xs uppercase tracking-wide text-muted">Demo account</div>
+          <p className="mt-1 text-sm text-muted">
+            This is a shared sample account, so nothing you change is saved.
+            Create your own account to get an AI-written program, log your
+            sets and track your progress.
+          </p>
+          {onCreateAccount ? (
+            <button
+              type="button"
+              onClick={onCreateAccount}
+              className="mt-3 w-full rounded bg-orange py-2.5 text-sm font-medium text-on-orange hover:bg-orange-dim"
+            >
+              Create a free account
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <AthleteCoachCard onLinksChange={onCoachLinksChange} />
+      )}
 
       <div className="mt-4 rounded border border-orange-dim/40 bg-surface px-4 py-4">
         <div className="text-xs uppercase tracking-wide text-muted">
@@ -194,7 +218,7 @@ export default function AccountView({
         </div>
       </div>
 
-      {showProposals ? (
+      {showProposals && !readOnly ? (
         <button
           type="button"
           onClick={onOpenProposals}
@@ -245,7 +269,9 @@ export default function AccountView({
         </p>
       ) : null}
 
-      <DeleteAccountSection isCoach={isCoach} onDeleted={onAccountDeleted} />
+      {readOnly ? null : (
+        <DeleteAccountSection isCoach={isCoach} onDeleted={onAccountDeleted} />
+      )}
     </div>
   )
 }

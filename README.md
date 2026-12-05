@@ -35,9 +35,11 @@ All SQL is applied by hand in the Supabase **SQL editor**. Run in this order
 | 14 | `supabase/2026-11-account-deletion.sql` | Account deletion: every FK to a user gets the right `ON DELETE` (cascade personal data; `SET NULL` for `exercises.owner_id`, `workouts.created_by`, `leaderboard_groups.created_by`) plus cleanup of unused custom exercises and empty leaderboard groups — see **Account deletion & App Store** |
 | 15 | `supabase/2026-12-coach-invites.sql` | Coach email invites + training mode: `users.training_mode` (`ai` / `coached`, back-filled), `choose_training_mode` RPC + guard trigger, accepting a coach sets `coached`, `ai_generation_log` + `claim_ai_generation` (AI daily cap, checked by `generate-program`), `coach_invite_log` + service-role-only invite helpers used by the `invite-athlete` Edge Function — see **Coach email invites & training mode** |
 | 16 | `supabase/2026-12-warmups.sql` | Warm-up library (dynamic drills `warmup_mobility`, machine cardio `cardio_warmup`) for AI workouts, and `week_score_for` no longer counts warm-up rows on the leaderboard — see **Warm-ups** |
+| 17 | `supabase/2026-12-demo-mode.sql` | Read-only public demo: `users.is_demo`, a write block on every table (incl. inside RPCs), restrictive storage policies, demo/real isolation for leaderboard groups and coach links, `family_leaderboard` demo filter, and an `auth.users` guard so the Auth API can't change the demo's password/email — see **Portfolio demo** |
+| 18 | `supabase/2026-12-demo-seed.sql` | *Only after creating the demo auth user:* rebuilds the demo account's six weeks of data + two demo teammates (re-run to refresh dates) — see **Portfolio demo** |
 
 **Always run `2026-11-hardening.sql`, then `2026-11-notes-and-editing.sql`,
-then `2026-11-account-deletion.sql`, then `2026-12-coach-invites.sql`, then `2026-12-warmups.sql` last.** If you ran an earlier copy of
+then `2026-11-account-deletion.sql`, then `2026-12-coach-invites.sql`, then `2026-12-warmups.sql`, then `2026-12-demo-mode.sql` last** (and `2026-12-demo-seed.sql` after it). Re-run `2026-12-demo-mode.sql` whenever a new table is added (it attaches the demo write block to every table that exists). If you ran an earlier copy of
 `2026-11-notes-and-editing.sql`, re-run it (it now lets a deleted coach's
 `workouts.created_by` become NULL). If you ever re-run an older file (especially `auth.sql`,
 `coach_mode.sql`, `exercises-substitutions.sql`, `proposed-substitutions.sql`
@@ -282,7 +284,8 @@ only through `choose_training_mode()`. To fix one by hand in the SQL editor:
 `PGHOST=… PGUSER=postgres scripts/test-sql.sh` applies every migration in
 the order above to a fresh database with a stand-in `auth` schema and runs
 `supabase/tests/coach-invites.test.sql` (backfill, training-mode guard,
-AI cap, new-user invite path, invite rate limit, account-deletion cascade).
+AI cap, new-user invite path, invite rate limit, account-deletion cascade),
+`warmups.test.sql` and `demo-mode.test.sql` (see **Portfolio demo**).
 
 The app keeps working before the deploy: without the migration everyone
 behaves as before (AI trainer); without the function, invites fall back to
@@ -417,6 +420,66 @@ other members. `proposed_substitutions` / `substitutions` hold no user data.
       (it asks for clear disclosure and permission).
 - [ ] Demo account for App Review in App Store Connect (and a coach account
       if you want coach mode reviewed).
+
+### Portfolio demo
+
+`https://<app>/?demo=1` signs a visitor straight into a shared, read-only
+demo account (no sign-up) and opens **Progress**. The sign-in screen also
+gets a **Try the demo** button. Both only appear when `VITE_DEMO_EMAIL` and
+`VITE_DEMO_PASSWORD` are set; those two values end up in the public JS
+bundle, which is fine **only** because the account can't write anything:
+
+- **Database** (`2026-12-demo-mode.sql`): a `BEFORE INSERT/UPDATE/DELETE`
+  (+ `TRUNCATE`) trigger on every public table refuses any write by a user
+  with `users.is_demo` — including writes made inside the SECURITY DEFINER
+  RPCs (groups, training mode, AI claim, `ensure_shared_exercise`, …).
+  RESTRICTIVE policies block uploads/overwrites/deletes in every storage
+  bucket. A demo account and a real account can never share a leaderboard
+  group or a coach link (enforced for every writer, SQL editor included),
+  and `family_leaderboard` never shows one kind to the other. `is_demo`
+  can't be set or cleared from the app.
+- **Auth**: a trigger on `auth.users` silently undoes password / email /
+  phone / `user_metadata` changes made to a demo account through the Auth
+  API (so `updateUser({ password })` can't lock other visitors out) and
+  refuses to delete it. The SQL editor isn't affected.
+- **Edge Functions**: `generate-program`, `invite-athlete` and
+  `delete-account` answer **403** `{ code: 'demo_read_only' }` for the demo
+  before doing anything (they use the service role or the Anthropic key,
+  which the database triggers don't cover). `invite-athlete` also refuses
+  to invite the demo email.
+- **App**: a "Demo — changes aren't saved" banner with **Create account**
+  and **Sign out**; logging, notes, editing, finishing workouts, generating
+  weeks, groups, coach links, proposals and account deletion are hidden.
+  Signing out of the demo only ends that device's session.
+
+**Set up (in this order)**
+1. SQL editor: run `supabase/2026-12-demo-mode.sql`.
+2. Dashboard → **Authentication → Users → Add user → Create new user**:
+   email `demo@cuebookapp.com` (any address you like — it never needs to
+   receive mail), a long random password, **Auto Confirm User** on.
+3. SQL editor: run `supabase/2026-12-demo-seed.sql` (if you used another
+   email, change it on the `reset_demo_data(…)` line at the bottom first).
+   It refuses an account that already has real data.
+4. Vercel → Project → Settings → Environment Variables (Production and
+   Preview): `VITE_DEMO_EMAIL`, `VITE_DEMO_PASSWORD`; then redeploy.
+5. `supabase functions deploy generate-program invite-athlete delete-account`.
+
+**Keeping it fresh.** The seed dates everything from the day it runs (week 6
+= the current week). Re-run `2026-12-demo-seed.sql` now and then, or enable
+pg_cron (Dashboard → Database → Extensions) and schedule it as shown at the
+bottom of that file. **Changing the demo password:** set the new value in
+Vercel, redeploy, and in the SQL editor run
+`update auth.users set encrypted_password = crypt('<new>', gen_salt('bf')) where email = '<demo email>';`
+(the dashboard's user editor goes through the Auth API, which the guard
+ignores for the demo). **Turning the demo off:** remove the two Vercel
+variables and redeploy.
+
+**Known limits.** Anyone can sign in as the demo, so they can also end its
+sessions everywhere (`signOut({ scope: 'global' })` through the API) —
+visitors simply sign in again via the link. MFA factors live in a table
+Supabase doesn't allow triggers on; if someone enrolls one on the demo,
+password sign-in still works, and you can remove the factor in Dashboard →
+Authentication → Users.
 
 ### Auth
 

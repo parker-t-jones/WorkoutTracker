@@ -4,7 +4,8 @@
 //
 //   POST { "confirm": "DELETE" }  with the user's JWT in Authorization
 //
-// 1. Verifies the caller with auth.getUser() (the anon key alone → 401).
+// 1. Verifies the caller with auth.getUser() (the anon key alone → 401),
+//    and refuses the public demo account (users.is_demo → 403).
 // 2. With the service-role key (SUPABASE_SERVICE_ROLE_KEY is provided to
 //    every Edge Function automatically): removes the user's files from the
 //    'exercise-media' bucket — everything under '<uid>/' plus any file an
@@ -16,6 +17,7 @@
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts"
 import { createClient } from "jsr:@supabase/supabase-js@2"
+import { DEMO_REFUSAL, isDemoUser } from "../_shared/demo.ts"
 
 const MEDIA_BUCKET = "exercise-media"
 const LIST_PAGE_SIZE = 100
@@ -198,6 +200,17 @@ Deno.serve(async (req) => {
   const admin = createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   })
+
+  // 0. The public demo account can't delete itself (its password is in the
+  //    web bundle; the service role bypasses the database's demo guards).
+  try {
+    if (await isDemoUser(admin, user.id)) {
+      return jsonResponse(DEMO_REFUSAL, 403)
+    }
+  } catch (err) {
+    console.error(`delete-account: demo check failed for ${user.id}:`, describeError(err))
+    return jsonResponse({ error: "Couldn't check your account — it is still active. Try again." }, 500)
+  }
 
   // 1. Storage first: once the user row is gone the exercise_media rows
   //    that point at files are gone too.

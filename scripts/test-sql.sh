@@ -19,4 +19,8 @@ done
 [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
 # 2026-12-warmups.sql is applied (twice) by its own test file.
 "${P[@]}" -tA -f supabase/tests/warmups.test.sql 2>&1 | sed -n "s/^psql:[^ ]* NOTICE:  //p; /ERROR/p"
+[ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+# 2026-12-demo-mode.sql and 2026-12-demo-seed.sql are applied (twice each)
+# by their own test file, after every other migration.
+"${P[@]}" -tA -f supabase/tests/demo-mode.test.sql 2>&1 | sed -n "s/^psql:[^ ]* NOTICE:  //p; /ERROR/p"
 exit "${PIPESTATUS[0]}"

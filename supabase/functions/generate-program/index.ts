@@ -34,12 +34,12 @@ const EXERCISE_SCHEMA = `{
               "sets": "number — strength: set count; cardio interval: WORK-bout count only; steady cardio / Cardio Warm-up: 1",
               "reps": "string — STRENGTH ONLY (e.g. \\"8\\"). For ALL cardio rows use exactly \\"—\\". Never put distance, duration, split counts, or pace in reps.",
               "weight_guidance": "string — strength: load/RPE. cardio: SHORT intensity cue ONLY (easy / tempo / RPE 6 / hard). Never put distance, duration, split counts, or pace here.",
-              "notes": "string — brief cues only; never bury warm-up instructions here",
-              "target_duration_seconds": "number|null — REQUIRED for steady/non-interval cardio when prescribing by time (integer seconds). null for strength and for pure distance prescriptions",
-              "target_distance": "number|null — REQUIRED for steady/non-interval cardio when prescribing by distance (numeric in distance_unit). null for strength and interval rows",
-              "distance_unit": "mi|km|null — must match user distance_unit for any cardio with distance",
-              "is_interval": "boolean — true only for typically_interval cardio library exercises",
-              "target_splits": "array|null — REQUIRED when is_interval true. Each item MUST be an object: { \\"split_number\\": number, \\"distance\\"?: number, \\"duration_seconds\\"?: number, \\"unit\\"?: \\"mi\\"|\\"km\\", \\"target_pace\\"?: \\"m:ss\\", \\"label\\"?: \\"work\\"|\\"recovery\\" }. Include recovery bouts as separate splits. Do NOT put split summaries in reps. null when not interval"
+              "notes": "string — optional; one brief cue, or leave the key out. Never bury warm-up instructions here",
+              "target_duration_seconds": "CARDIO ROWS ONLY (leave out on strength rows) — number|null — REQUIRED for steady/non-interval cardio when prescribing by time (integer seconds). null for strength and for pure distance prescriptions",
+              "target_distance": "CARDIO ROWS ONLY — number|null — REQUIRED for steady/non-interval cardio when prescribing by distance (numeric in distance_unit). null for strength and interval rows",
+              "distance_unit": "CARDIO ROWS ONLY — mi|km|null — must match user distance_unit for any cardio with distance",
+              "is_interval": "CARDIO ROWS ONLY — boolean — true only for typically_interval cardio library exercises",
+              "target_splits": "CARDIO ROWS ONLY — array|null — REQUIRED when is_interval true. Each item MUST be an object: { \\"split_number\\": number, \\"distance\\"?: number, \\"duration_seconds\\"?: number, \\"unit\\"?: \\"mi\\"|\\"km\\", \\"target_pace\\"?: \\"m:ss\\", \\"label\\"?: \\"work\\"|\\"recovery\\" }. Include recovery bouts as separate splits. Do NOT put split summaries in reps. null when not interval"
             }`
 
 const WARMUP_SCHEMA = `{
@@ -69,6 +69,7 @@ const INITIAL_SYSTEM_PROMPT = `You are a certified strength and endurance coach 
 
 Rules:
 - Output ONLY valid JSON. No markdown formatting, no code fences, no explanation text before or after.
+- Keep the JSON compact: no indentation or line breaks, and on strength rows leave out the cardio-only keys (target_duration_seconds, target_distance, distance_unit, is_interval, target_splits) — the app fills them in. Output length is limited.
 - Generate exactly ONE week of training (duration_weeks: 1, weeks array length 1).
 - ONLY select exercise names from the provided exercise library (exact spelling). Never invent names.
 - Every exercise must be appropriate for the stated equipment access. Never include an exercise requiring unavailable equipment.
@@ -117,6 +118,7 @@ const ADAPTIVE_SYSTEM_PROMPT = `You are a certified strength and endurance coach
 
 Rules:
 - Output ONLY valid JSON. No markdown formatting, no code fences, no explanation text before or after.
+- Keep the JSON compact: no indentation or line breaks, and on strength rows leave out the cardio-only keys (target_duration_seconds, target_distance, distance_unit, is_interval, target_splits) — the app fills them in. Output length is limited.
 - Generate exactly ONE week (duration_weeks: 1, weeks array length 1) with the given week_number.
 - Keep the weekly split/focus structure close to the prior week. Do NOT freely redesign the week from scratch.
 - ONLY select exercise names from the provided exercise library (exact spelling).
@@ -993,12 +995,21 @@ async function callAnthropic(
   }
 
   const anthropicJson = await anthropicRes.json()
+  console.log(
+    "anthropic_usage:",
+    JSON.stringify({
+      max_tokens: maxTokens,
+      output_tokens: anthropicJson?.usage?.output_tokens,
+      input_tokens: anthropicJson?.usage?.input_tokens,
+      stop_reason: anthropicJson?.stop_reason,
+    }),
+  )
 
   if (anthropicJson?.stop_reason === "max_tokens") {
     console.error("Anthropic response hit max_tokens:", maxTokens)
     return {
       error:
-        "The AI response was too long and got cut off. Please try again (a shorter session length can help).",
+        "The AI response was too long and got cut off. Please try again.",
       status: 502,
     }
   }
@@ -1136,7 +1147,9 @@ async function generateWeek(
   distanceUnit: string,
   timeoutMs = ANTHROPIC_TIMEOUT_MS,
 ): Promise<GeneratedWeek> {
-  const result = await callAnthropic(apiKey, system, userPrompt, 8000, timeoutMs)
+  // ~4–6k tokens for a typical compact week; the headroom covers long
+  // interval weeks. ANTHROPIC_TIMEOUT_MS still caps the wall-clock time.
+  const result = await callAnthropic(apiKey, system, userPrompt, 12000, timeoutMs)
   if (result.error) {
     return { error: result.error, status: result.status ?? 502 }
   }

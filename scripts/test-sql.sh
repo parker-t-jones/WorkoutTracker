@@ -19,4 +19,7 @@ done
 [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
 # 2026-12-warmups.sql is applied (twice) by its own test file.
 "${P[@]}" -tA -f supabase/tests/warmups.test.sql 2>&1 | sed -n "s/^psql:[^ ]* NOTICE:  //p; /ERROR/p"
+[ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+# 2026-12-pain-detail.sql is applied (twice) by its own test file.
+"${P[@]}" -tA -f supabase/tests/pain-detail.test.sql 2>&1 | sed -n "s/^psql:[^ ]* NOTICE:  //p; /ERROR/p"
 exit "${PIPESTATUS[0]}"

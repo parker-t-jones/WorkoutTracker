@@ -25,6 +25,7 @@ import {
 } from './adapt'
 import { fetchExerciseNotes } from './notes'
 import { sortWorkoutExercises } from './workoutEditing'
+import { collectPainFlags, painHistoryFromFlags } from './painHistory'
 
 const GENERATE_ERROR = "couldn't generate program, try again"
 
@@ -708,17 +709,28 @@ export async function generateAndSaveNextWeek({
     ? loadedLogSplits
     : await fetchUserLogSplits(userId)
 
+  // Pain flags from the last few weeks: escalates repeated mild flags and
+  // keeps moderate/sharp ones protected, then brings them back gradually.
+  const painFlags = collectPainFlags({
+    byWeek,
+    logs,
+    exerciseNotes,
+    currentWeek: maxWeek,
+  })
+  const pain_history = painHistoryFromFlags(painFlags)
+
   const built = buildPriorWeekAdaptation({
     weekNumber: maxWeek,
     weekWorkouts: weekEntry.workouts,
     logs,
     logSplits,
     exerciseNotes,
+    earlierPainFlags: painFlags,
   })
 
   const profile = await fetchUserProfile(userId)
   const painIds = built.decisions
-    .filter((d) => d.pain_flagged || d.decision === 'substitute')
+    .filter((d) => d.decision === 'substitute')
     .map((d) => d.exercise_id)
     .filter(Boolean)
 
@@ -761,6 +773,7 @@ export async function generateAndSaveNextWeek({
     next_week_number: nextWeek,
     prior_week_program,
     exercise_performance,
+    pain_history,
   })
 
   if (program.weeks?.[0]) {

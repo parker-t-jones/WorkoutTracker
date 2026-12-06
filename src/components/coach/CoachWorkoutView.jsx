@@ -20,6 +20,7 @@ import { notesByWorkoutExercise } from '../../lib/notes'
 import { dumbbellInfo } from '../../lib/equipment'
 import DemoMediaManager from './DemoMediaManager'
 import { isWarmupExercise } from '../../lib/warmup'
+import { painDetailLabel } from '../../lib/painAreas'
 
 function prescription(we) {
   if (isCardioExercise(we)) {
@@ -48,7 +49,7 @@ function prescription(we) {
 }
 
 /** The athlete's note (read-only); pain notes are highlighted. */
-function AthleteNote({ text, isPain }) {
+function AthleteNote({ text, isPain, detail = '' }) {
   if (!text && !isPain) return null
   return (
     <div
@@ -70,7 +71,9 @@ function AthleteNote({ text, isPain }) {
         ) : (
           <NotebookPen aria-hidden className="h-3.5 w-3.5" />
         )}
-        {isPain ? 'Athlete note · pain / discomfort' : 'Athlete note'}
+        {isPain
+          ? `Athlete note · pain${detail ? ` · ${detail}` : ' / discomfort'}`
+          : 'Athlete note'}
       </div>
       {text ? (
         <p className="whitespace-pre-wrap break-words">{text}</p>
@@ -178,7 +181,15 @@ export default function CoachWorkoutView({
               <div className="font-display font-medium">{we.exercise?.name ?? 'Exercise'}</div>
               <div className="mt-1 text-sm text-muted">{prescription(we)}</div>
               {we.notes ? <div className="mt-1 text-sm text-muted">{we.notes}</div> : null}
-              <AthleteNote text={noteText} isPain={notePain} />
+              <AthleteNote
+                text={noteText}
+                isPain={notePain}
+                detail={
+                  noteRow?.is_pain
+                    ? painDetailLabel(noteRow.pain_severity, noteRow.pain_areas)
+                    : ''
+                }
+              />
 
               <div className="mt-2 space-y-1.5">
                 <div className={['text-xs', done > 0 ? 'text-success/85' : 'text-muted'].join(' ')}>

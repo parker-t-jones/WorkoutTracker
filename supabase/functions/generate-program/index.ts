@@ -16,6 +16,7 @@
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts"
 import { createClient } from "jsr:@supabase/supabase-js@2"
+import { DEMO_REFUSAL, isDemoUser } from "../_shared/demo.ts"
 import { repairProgram, type RulesCatalogEntry } from "./sessionRules.ts"
 
 const DEFAULT_MODEL = "claude-sonnet-5"
@@ -1249,6 +1250,17 @@ Deno.serve(async (req) => {
     }
     if (!user) {
       return jsonResponse({ error: "Sign in required" }, 401)
+    }
+
+    // The public demo account never spends Anthropic credits (checked
+    // before anything else; claim_ai_generation would refuse it too).
+    try {
+      if (await isDemoUser(user.client, user.id)) {
+        return jsonResponse(DEMO_REFUSAL, 403)
+      }
+    } catch (err) {
+      console.error("Demo check failed:", err)
+      return jsonResponse({ error: "couldn't generate program, try again" }, 500)
     }
 
     const parsedBody = await readJsonBody(req)

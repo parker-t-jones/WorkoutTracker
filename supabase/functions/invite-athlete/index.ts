@@ -33,6 +33,7 @@
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts"
 import { createClient } from "jsr:@supabase/supabase-js@2"
+import { DEMO_REFUSAL, isDemoUser } from "../_shared/demo.ts"
 import {
   classifyInviteError,
   inviteRedirectUrl,
@@ -136,6 +137,16 @@ Deno.serve(async (req) => {
   }
   if (!caller) return jsonResponse({ error: "Sign in required" }, 401)
 
+  // The public demo account never sends email (it isn't a coach either).
+  try {
+    if (await isDemoUser(caller.client, caller.id)) {
+      return jsonResponse(DEMO_REFUSAL, 403)
+    }
+  } catch (err) {
+    console.error("invite-athlete: demo check failed:", describeError(err))
+    return jsonResponse({ error: "Could not check your account — try again" }, 500)
+  }
+
   // Coach check with the caller's own JWT (users RLS: own row only).
   const { data: me, error: meErr } = await caller.client
     .from("users")
@@ -199,6 +210,19 @@ Deno.serve(async (req) => {
   const existing = (lookup.data ?? [])[0] as
     | { user_id: string; confirmed: boolean; has_profile: boolean }
     | undefined
+
+  // Never link (or email) the demo account. The database refuses the link
+  // anyway (coach_athletes_demo_isolation); this keeps the reply clean.
+  if (existing?.user_id) {
+    try {
+      if (await isDemoUser(admin, existing.user_id)) {
+        return jsonResponse({ error: "This account can’t be linked to a coach." }, 403)
+      }
+    } catch (err) {
+      console.error("invite-athlete: invitee demo check failed:", describeError(err))
+      return jsonResponse({ error: "Could not send invite — try again" }, 500)
+    }
+  }
 
   let status: "linked_existing" | "invited_new" | "resent"
   let athleteId: string

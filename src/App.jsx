@@ -15,6 +15,7 @@ import WeekAdaptationSummary from './components/WeekAdaptationSummary'
 import ProposedSubstitutionsView from './components/ProposedSubstitutionsView'
 import AthletesView from './components/AthletesView'
 import ModeSwitcher from './components/ModeSwitcher'
+import DemoBanner from './components/DemoBanner'
 import {
   CoachInviteScreen,
   NoCoachNotice,
@@ -58,7 +59,21 @@ import {
   deleteExerciseNote,
   isMissingNotesTable,
 } from './lib/notes'
-import { onAuthStateChange, signOut, ensureProfile } from './lib/auth'
+import {
+  onAuthStateChange,
+  signOut,
+  signInDemo,
+  ensureProfile,
+  getSession,
+} from './lib/auth'
+import {
+  demo,
+  DEMO_LANDING_VIEW,
+  DEMO_READ_ONLY_MESSAGE,
+  isDemoEmail,
+  isDemoRequest,
+  stripDemoParam,
+} from './lib/demo'
 import {
   getIntendedRole,
   setIntendedRole,
@@ -132,6 +147,18 @@ export default function App() {
   // users.is_coach from ensureProfile — gates Coaching mode (RLS/RPCs enforce
   // the real permission server-side; the app can't grant it).
   const [isCoach, setIsCoach] = useState(false)
+  // The public read-only demo account (users.is_demo). The server refuses
+  // its writes; the UI hides editing and shows DemoBanner.
+  const [isDemo, setIsDemo] = useState(false)
+  // Opened with ?demo=1 and the demo is configured: sign in before showing
+  // the auth screen (see the effect below).
+  const [demoAutoSignIn, setDemoAutoSignIn] = useState(
+    () =>
+      demo.enabled &&
+      typeof window !== 'undefined' &&
+      isDemoRequest(window.location.search),
+  )
+  const demoAutoStartedRef = useRef(false)
   const [logs, setLogs] = useState([])
   const [logSplits, setLogSplits] = useState([])
   // exercise_notes rows; notesAvailable = false until
@@ -261,7 +288,17 @@ export default function App() {
         setLoadError(null)
         const profile = await ensureProfile(user)
         const coach = Boolean(profile?.is_coach)
+        const demoAccount = profile?.is_demo === true
+        if (!demoAccount && isDemoEmail(user.email)) {
+          // The demo's password is public; without users.is_demo the server
+          // wouldn't stop its writes (demo SQL not run yet), so don't use it.
+          await signOut({ local: true })
+          setAuthNotice('The demo isn’t available right now — sign in or create an account.')
+          setAuthNoticeTone('error')
+          return null
+        }
         setIsCoach(coach)
+        setIsDemo(demoAccount)
         setProfileName(profile?.name ?? '')
         setTrainingMode(
           profile && Object.hasOwn(profile, 'training_mode')
@@ -273,7 +310,15 @@ export default function App() {
         // Route once per sign-in: the role picked on the landing screen wins;
         // otherwise a coach resumes their last mode (default Coaching), so a
         // coach who doesn't train with the app never sees onboarding.
-        if (!roleRoutedRef.current) {
+        if (!roleRoutedRef.current && demoAccount) {
+          // The demo opens on its most telling screen, as an athlete.
+          roleRoutedRef.current = true
+          setCoachDenied(false)
+          setAppMode('training')
+          setStoredAppMode('training')
+          setView(DEMO_LANDING_VIEW)
+          clearIntendedRole()
+        } else if (!roleRoutedRef.current) {
           roleRoutedRef.current = true
           const intended = getIntendedRole()
           if (intended === 'coach' && !coach) {
@@ -363,6 +408,7 @@ export default function App() {
         loadedUserIdRef.current = null
         setUserId(null)
         setIsCoach(false)
+        setIsDemo(false)
         setCoachStatus('unknown')
         setTrainingMode(undefined)
         setProfileName('')
@@ -402,6 +448,30 @@ export default function App() {
     return unsubscribe
   }, [])
 
+  // ?demo=1 (the portfolio link): sign in as the demo unless someone is
+  // already signed in on this device, then drop the parameter. The session
+  // listener above loads the data and routes to DEMO_LANDING_VIEW.
+  useEffect(() => {
+    if (!demoAutoSignIn || demoAutoStartedRef.current) return
+    demoAutoStartedRef.current = true
+    try {
+      window.history.replaceState(null, '', stripDemoParam(window.location.href))
+    } catch {
+      /* ignore */
+    }
+    ;(async () => {
+      try {
+        if (!(await getSession())) await signInDemo()
+      } catch (err) {
+        console.error('[demo] sign-in failed', err)
+        setAuthNotice('Couldn’t open the demo — try again in a moment.')
+        setAuthNoticeTone('error')
+      } finally {
+        setDemoAutoSignIn(false)
+      }
+    })()
+  }, [demoAutoSignIn])
+
   // Which training-side screen applies (AI trainer, coach, invite, choice…).
   const hasProgram = scheduledWorkouts.length > 0
   const gate = trainingGate({
@@ -426,6 +496,7 @@ export default function App() {
 
   /** Explicit opt-in to the AI trainer (nothing is generated yet). */
   async function handleChooseAi() {
+    if (isDemo) throw new Error(DEMO_READ_ONLY_MESSAGE)
     await chooseTrainingMode('ai')
     setTrainingMode('ai')
     setAwaitingCoach(false)
@@ -436,6 +507,7 @@ export default function App() {
 
   /** "I have a coach": wait for an invite (also from onboarding's first step). */
   async function handleHaveCoach() {
+    if (isDemo) throw new Error(DEMO_READ_ONLY_MESSAGE)
     if (trainingMode === 'ai') {
       await chooseTrainingMode('coached')
       setTrainingMode('coached')
@@ -477,7 +549,7 @@ export default function App() {
   async function handleOnboardingSubmit(answers) {
     if (submittingRef.current) return
     const user = session?.user
-    if (!user?.id) return
+    if (!user?.id || isDemo) return
 
     submittingRef.current = true
     setSubmitting(true)
@@ -502,7 +574,7 @@ export default function App() {
   }
 
   async function handleGenerateNextWeek() {
-    if (generatingNextWeekRef.current || !userId) return
+    if (generatingNextWeekRef.current || !userId || isDemo) return
     // Coach-managed athletes get their weeks from the coach, not the AI
     // (generateAndSaveNextWeek re-checks against the database, and
     // generate-program refuses anyone whose training_mode isn't 'ai').
@@ -552,7 +624,8 @@ export default function App() {
   async function handleSignOut() {
     setSignOutError(null)
     try {
-      await signOut()
+      // The demo is shared: a global sign-out would end every visitor's session.
+      await signOut({ local: isDemo })
     } catch (err) {
       console.error(err)
       // Server sign-out failed (e.g. offline) — still clear this device.
@@ -566,6 +639,32 @@ export default function App() {
     }
     setLoadError(null)
     setAdaptationSummary(null)
+  }
+
+  /** "Try the demo" on the sign-in screen. Throws so AuthScreen can show it. */
+  async function handleTryDemo() {
+    setIntendedRoleState(null)
+    setIntendedRole(null)
+    setAuthNotice(null)
+    await signInDemo()
+  }
+
+  /**
+   * Leave the demo (this device only). 'signup' opens the create-account
+   * form as an athlete; anything else returns to the sign-in landing.
+   */
+  async function handleLeaveDemo(next = 'landing') {
+    try {
+      await signOut({ local: true })
+    } catch (err) {
+      console.error(err)
+    }
+    // The SIGNED_OUT listener has reset the auth screen by now.
+    if (next === 'signup') {
+      setIntendedRole('athlete')
+      setIntendedRoleState('athlete')
+      setAuthScreenMode('signup')
+    }
   }
 
   function handleSelectRole(role) {
@@ -656,6 +755,7 @@ export default function App() {
   }
 
   function openLog(weId, options = {}) {
+    if (isDemo) return // read-only: the workout screen shows everything logged
     setWorkoutExerciseId(weId)
     setEditLogId(options.editLogId ?? null)
     setLogShowRpe(Boolean(options.showRpe))
@@ -906,7 +1006,7 @@ export default function App() {
    */
   async function handleQuickLogWarmup(we) {
     const scheduled = getScheduledBundle(scheduledId)
-    if (!scheduled || !we?.id || quickLoggingId) return
+    if (!scheduled || !we?.id || quickLoggingId || isDemo) return
     if (!session?.user?.id) {
       setLogError('Not signed in')
       return
@@ -987,7 +1087,7 @@ export default function App() {
 
   async function handleFinishWorkout() {
     const scheduled = getScheduledBundle(scheduledId)
-    if (!scheduled || finishingWorkout) return
+    if (!scheduled || finishingWorkout || isDemo) return
     setFinishingWorkout(true)
     setLogError(null)
     try {
@@ -1045,6 +1145,7 @@ export default function App() {
     painAreas = [],
   }) {
     if (!weId) return
+    if (isDemo) throw new Error(DEMO_READ_ONLY_MESSAGE)
     if (!session?.user?.id) throw new Error('Not signed in')
     const text = String(note ?? '').trim()
     const pain = Boolean(isPain)
@@ -1173,6 +1274,7 @@ export default function App() {
    *   { type: 'reorder', workoutId, patches: [{ id, sort_order }] }
    */
   function handleEditWorkout(op) {
+    if (isDemo) return Promise.reject(new Error(DEMO_READ_ONLY_MESSAGE))
     const detail = workoutDetails[op.workoutId]
     if (!detail) return Promise.reject(new Error('Workout not found'))
     const { workoutId } = op
@@ -1370,10 +1472,10 @@ export default function App() {
     )
   }
 
-  if (bootstrapping && !submitting) {
+  if ((bootstrapping && !submitting) || (demoAutoSignIn && !session)) {
     return (
       <div className="mx-auto max-w-lg px-4 py-16 text-center text-muted">
-        Loading…
+        {demoAutoSignIn ? 'Opening the demo…' : 'Loading…'}
       </div>
     )
   }
@@ -1425,6 +1527,7 @@ export default function App() {
         onBackToRoles={handleBackToRoles}
         roleDenied={coachDenied}
         onUseDifferentAccount={coachDenied ? handleSignOut : undefined}
+        onTryDemo={demo.enabled ? handleTryDemo : undefined}
         onAuthed={() => {
           /* session listener loads data */
         }}
@@ -1433,6 +1536,12 @@ export default function App() {
   }
 
   const coaching = isCoach && appMode === 'coaching'
+  const demoBanner = isDemo ? (
+    <DemoBanner
+      onCreateAccount={() => handleLeaveDemo('signup')}
+      onSignOut={() => handleLeaveDemo('landing')}
+    />
+  ) : null
   const modeSwitcher = isCoach ? (
     <ModeSwitcher mode={coaching ? 'coaching' : 'training'} onChange={handleModeChange} />
   ) : null
@@ -1560,6 +1669,7 @@ export default function App() {
       (sw) => workoutsById[sw.workout_id]?.week_number === w.week_number,
     )
     const canEditWorkout =
+      !isDemo &&
       coachStatus === 'self' &&
       (w.created_by == null || w.created_by === userId) &&
       !isWorkoutWeekLocked({
@@ -1569,33 +1679,37 @@ export default function App() {
         todayKey: todayIso(),
       })
     return (
-      <WorkoutDetail
-        scheduled={scheduled}
-        logs={logs}
-        logSplits={logSplits}
-        onBack={backToCalendar}
-        backLabel={workoutReturnView === 'history' ? 'History' : 'Calendar'}
-        onLogExercise={openLog}
-        onQuickLogWarmup={handleQuickLogWarmup}
-        quickLoggingId={quickLoggingId}
-        exerciseNotes={exerciseNotes}
-        onSaveNote={handleSaveNote}
-        onDeleteNote={handleDeleteNote}
-        savingNoteId={savingNoteId}
-        onFinishWorkout={handleFinishWorkout}
-        finishingWorkout={finishingWorkout}
-        justCompleted={justCompleted}
-        error={logError}
-        renderExerciseExtras={(we) => <DemoChip items={exerciseMedia[we.id]} />}
-        canEdit={canEditWorkout}
-        onEditWorkout={handleEditWorkout}
-        exerciseLibrary={exerciseLibrary}
-        libraryError={libraryError}
-        onLoadLibrary={handleLoadLibrary}
-        equipmentAllowed={
-          equipmentAccess ? equipmentAllowedForAccess(equipmentAccess) : null
-        }
-      />
+      <>
+        {demoBanner}
+        <WorkoutDetail
+          scheduled={scheduled}
+          logs={logs}
+          logSplits={logSplits}
+          onBack={backToCalendar}
+          backLabel={workoutReturnView === 'history' ? 'History' : 'Calendar'}
+          onLogExercise={openLog}
+          onQuickLogWarmup={isDemo ? null : handleQuickLogWarmup}
+          quickLoggingId={quickLoggingId}
+          exerciseNotes={exerciseNotes}
+          onSaveNote={isDemo ? null : handleSaveNote}
+          onDeleteNote={isDemo ? null : handleDeleteNote}
+          savingNoteId={savingNoteId}
+          onFinishWorkout={isDemo ? undefined : handleFinishWorkout}
+          finishingWorkout={finishingWorkout}
+          justCompleted={justCompleted}
+          error={logError}
+          renderExerciseExtras={(we) => <DemoChip items={exerciseMedia[we.id]} />}
+          canEdit={canEditWorkout}
+          onEditWorkout={handleEditWorkout}
+          exerciseLibrary={exerciseLibrary}
+          libraryError={libraryError}
+          onLoadLibrary={handleLoadLibrary}
+          equipmentAllowed={
+            equipmentAccess ? equipmentAllowedForAccess(equipmentAccess) : null
+          }
+          readOnly={isDemo}
+        />
+      </>
     )
   }
 
@@ -1623,11 +1737,14 @@ export default function App() {
       isCoach={isCoach}
       showProposals={isCoach || gate === 'ai'}
       onAccountDeleted={handleAccountDeleted}
+      readOnly={isDemo}
+      onCreateAccount={isDemo ? () => handleLeaveDemo('signup') : null}
     />
   )
 
   return (
     <>
+      {demoBanner}
       {modeSwitcher}
       <div className="pb-tab-bar">
         {coaching ? (
@@ -1646,7 +1763,7 @@ export default function App() {
             logs={logs}
           />
         ) : view === 'leaderboard' ? (
-          <LeaderboardView currentUserId={userId ?? session.user.id} />
+          <LeaderboardView currentUserId={userId ?? session.user.id} readOnly={isDemo} />
         ) : view === 'account' ? (
           accountView
         ) : view === 'history' ? (
@@ -1690,7 +1807,9 @@ export default function App() {
             month={calendarMonth}
             onMonthChange={setCalendarMonth}
             canGenerateNextWeek={
-              (gate === 'ai' || gate === 'coached') && nextWeekEligibility.ready
+              !isDemo &&
+              (gate === 'ai' || gate === 'coached') &&
+              nextWeekEligibility.ready
             }
             coachManagesTraining={gate === 'coached' || coachStatus === 'coached'}
             notice={

@@ -1,4 +1,5 @@
 import { supabase } from './supabase'
+import { cleanPainAreas, cleanPainSeverity } from './painAreas'
 
 /**
  * Athlete notes per prescribed exercise (public.exercise_notes, created by
@@ -72,26 +73,54 @@ export async function fetchExerciseNotes(userId) {
   }
 }
 
-/** Create or replace the caller's note on one workout_exercise. */
-export async function saveExerciseNote({ workoutExerciseId, note, isPain }) {
+/** True when the pain_severity / pain_areas columns aren't there yet. */
+function isMissingPainDetail(error) {
+  const msg = `${error?.message ?? ''} ${error?.details ?? ''}`
+  return (
+    (error?.code === 'PGRST204' || error?.code === '42703') &&
+    /pain_severity|pain_areas/.test(msg)
+  )
+}
+
+/**
+ * Create or replace the caller's note on one workout_exercise. Pain detail
+ * (severity 1–3, body areas) is saved with pain notes; before
+ * 2026-12-pain-detail.sql is run it is dropped and the note still saves.
+ */
+export async function saveExerciseNote({
+  workoutExerciseId,
+  note,
+  isPain,
+  painSeverity = null,
+  painAreas = [],
+}) {
   const client = assertSupabase()
   const userId = await requireAuthUserId(client)
   const text = String(note ?? '').trim().slice(0, NOTE_MAX_LENGTH)
   if (!text) throw new Error('Write a note first')
 
-  const { data, error } = await client
-    .from('exercise_notes')
-    .upsert(
-      {
-        workout_exercise_id: workoutExerciseId,
-        user_id: userId,
-        note: text,
-        is_pain: Boolean(isPain),
-      },
-      { onConflict: 'workout_exercise_id,user_id' },
-    )
-    .select()
-    .single()
+  const pain = Boolean(isPain)
+  const base = {
+    workout_exercise_id: workoutExerciseId,
+    user_id: userId,
+    note: text,
+    is_pain: pain,
+  }
+  const detail = {
+    pain_severity: pain ? cleanPainSeverity(painSeverity) : null,
+    pain_areas: pain ? cleanPainAreas(painAreas) : [],
+  }
+  const upsert = (row) =>
+    client
+      .from('exercise_notes')
+      .upsert(row, { onConflict: 'workout_exercise_id,user_id' })
+      .select()
+      .single()
+
+  let { data, error } = await upsert({ ...base, ...detail })
+  if (error && isMissingPainDetail(error)) {
+    ;({ data, error } = await upsert(base))
+  }
   if (error) {
     if (isMissingNotesTable(error)) throw new NotesUnavailableError()
     throw error

@@ -1037,7 +1037,13 @@ export default function App() {
    * pain notes on logs only, which needs at least one logged set.
    * Throws (with a user-facing message) so the note sheet can stay open.
    */
-  async function handleSaveNote({ workoutExerciseId: weId, note, isPain }) {
+  async function handleSaveNote({
+    workoutExerciseId: weId,
+    note,
+    isPain,
+    painSeverity = null,
+    painAreas = [],
+  }) {
     if (!weId) return
     if (!session?.user?.id) throw new Error('Not signed in')
     const text = String(note ?? '').trim()
@@ -1056,6 +1062,8 @@ export default function App() {
               workoutExerciseId: weId,
               note: text,
               isPain: pain,
+              painSeverity,
+              painAreas,
             })
             setExerciseNotes((prev) => [
               ...prev.filter((n) => n.workout_exercise_id !== weId),

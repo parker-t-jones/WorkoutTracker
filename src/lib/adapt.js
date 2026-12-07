@@ -1,6 +1,8 @@
 import { countLoggedWorkSplits, workSplitNumbers } from './intervals'
 import { athleteEditSummary } from './workoutEditing'
 import { isWarmupExercise } from './warmup'
+import { cleanPainAreas, cleanPainSeverity } from './painAreas'
+import { wasMildWeekBefore } from './painHistory'
 
 /**
  * @typedef {'substitute' | 'skip' | 'progress' | 'hold' | 'reduce_volume'} AdaptDecision
@@ -15,14 +17,30 @@ export function decideExerciseAdaptation({
   completionRate,
   avgRpe,
   painFlagged,
+  /** 1 mild · 2 moderate · 3 sharp; null/undefined = not given (moderate) */
+  painSeverity = null,
+  /** this exercise was also flagged mild the week before */
+  mildLastTimeToo = false,
   modality = 'strength',
   intervalHitRate = null,
   lateSplitFade = false,
 }) {
+  if (painFlagged && Number(painSeverity) === 1 && !mildLastTimeToo) {
+    return {
+      decision: 'reduce_volume',
+      reason:
+        'Mild discomfort last week — keep it, ~10% lighter and one fewer set; it gets swapped if it comes back.',
+    }
+  }
   if (painFlagged) {
     return {
       decision: 'substitute',
-      reason: 'Flagged pain / discomfort last week — resolving vetted substitute.',
+      reason:
+        Number(painSeverity) === 1
+          ? 'Mild discomfort two weeks running — swapping it for now.'
+          : Number(painSeverity) === 3
+            ? 'Sharp pain last week — swapping it; it comes back gradually in a few weeks.'
+            : 'Flagged pain / discomfort last week — resolving vetted substitute.',
     }
   }
 
@@ -223,7 +241,8 @@ export function resolvePainSubstitutions(
   equipmentAccess,
 ) {
   return (decisions ?? []).map((row) => {
-    if (!row.pain_flagged && row.decision !== 'substitute') return row
+    // Only swaps: a mild flag keeps the exercise (decision reduce_volume).
+    if (row.decision !== 'substitute') return row
 
     const primaryTags = row.contraindication_tags ?? []
     const candidates =
@@ -490,6 +509,8 @@ export function buildPriorWeekAdaptation({
   logs,
   logSplits = [],
   exerciseNotes = [],
+  /** collectPainFlags() output — lets a repeated mild flag escalate */
+  earlierPainFlags = [],
 }) {
   /** @type {Map<string, object>} */
   const byExercise = new Map()
@@ -599,6 +620,8 @@ export function buildPriorWeekAdaptation({
           lateSplitFade: false,
           pain_flagged: false,
           pain_note: null,
+          pain_severity: null,
+          pain_areas: [],
           athlete_notes: [],
           athlete_edits: [],
           sample_reps: we.reps,
@@ -630,6 +653,15 @@ export function buildPriorWeekAdaptation({
       if (painLogs.length || noteIsPain) {
         agg.pain_flagged = true
         if (painNote) agg.pain_note = painNote
+        // Worst severity wins; a legacy log flag without a note is moderate.
+        const sev = noteIsPain ? (cleanPainSeverity(athleteNote.pain_severity) ?? 2) : 2
+        agg.pain_severity = Math.max(agg.pain_severity ?? 0, sev)
+        if (noteIsPain) {
+          agg.pain_areas = cleanPainAreas([
+            ...agg.pain_areas,
+            ...(athleteNote.pain_areas ?? []),
+          ])
+        }
       }
       if (noteText) {
         agg.athlete_notes.push({ note: noteText, is_pain: noteIsPain })
@@ -692,6 +724,8 @@ export function buildPriorWeekAdaptation({
       completionRate: completion_rate,
       avgRpe: avg_rpe,
       painFlagged: agg.pain_flagged,
+      painSeverity: agg.pain_severity,
+      mildLastTimeToo: wasMildWeekBefore(earlierPainFlags, agg.exercise_id ?? agg.name.toLowerCase(), 1),
       modality: agg.modality,
       intervalHitRate: agg.is_interval ? interval_hit_rate : null,
       lateSplitFade: agg.lateSplitFade,
@@ -725,6 +759,10 @@ export function buildPriorWeekAdaptation({
           : null,
       pain_flagged: agg.pain_flagged,
       pain_note: agg.pain_note,
+      // How bad / where (sent only for flagged rows, to keep the prompt short).
+      ...(agg.pain_flagged
+        ? { pain_severity: agg.pain_severity, pain_areas: agg.pain_areas }
+        : {}),
       // Free-form athlete feedback for the model ([] when none).
       athlete_notes: agg.athlete_notes,
       // Athlete's own edits to the prescription ([] when none).

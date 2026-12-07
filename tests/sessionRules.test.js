@@ -3,6 +3,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
+  exerciseAreas,
+  painState,
   WARMUP_CARDIO,
   WARMUP_DRILLS,
   classifyPattern,
@@ -42,6 +44,12 @@ const CATALOG = [
   C('Interval Run', 'cardio_run', 'bodyweight', [], 'cardio'),
   C('Easy Run', 'cardio_run', 'bodyweight', [], 'cardio'),
   C('Steady Swim', 'cardio_swim', 'pool', [], 'cardio'),
+  C('Steady-State Ride', 'cardio_cycle', 'bike', [], 'cardio'),
+  C('Good Morning', 'hinge', 'barbell', ['high_lower_back_load']),
+  C('Leg Curl', 'other', 'machine'),
+  C('Barbell Curl', 'biceps', 'barbell'),
+  C('Push-Up', 'horizontal_push', 'bodyweight', ['high_shoulder_strain', 'high_wrist_strain']),
+  C('Chest-Supported Row', 'horizontal_pull', 'machine'),
   // supabase/2026-12-warmups.sql
   C('Leg Swings', 'warmup_mobility', 'bodyweight'),
   C('Walking Knee Hugs', 'warmup_mobility', 'bodyweight'),
@@ -495,4 +503,112 @@ test('interval days always get a cardio warm-up, even if the planned one is unus
   assert.equal(first.modality, 'cardio')
   assert.ok(!/treadmill|cardio warm/i.test(first.name), first.name)
   assert.equal(first.target_duration_seconds, 600)
+})
+
+// ── Pain: areas, severity, history ─────────────────────────────────────────
+
+const areasOf = (n) => [...exerciseAreas({ name: n }, catOf(n))].sort()
+const flagged = (name, extra = {}) => ({
+  name,
+  pain_flagged: true,
+  decision: 'substitute',
+  pain_severity: 2,
+  pain_areas: [],
+  ...extra,
+})
+
+test('exerciseAreas: joints and muscles from tags, pattern and name', () => {
+  assert.deepEqual(areasOf('Hip Thrust'), ['glute'], 'hip thrust is back-safe')
+  assert.deepEqual(areasOf('Leg Curl'), ['hamstring'], 'leg curl is not an arm curl')
+  assert.ok(areasOf('Barbell Curl').includes('biceps') && areasOf('Barbell Curl').includes('elbow'))
+  assert.ok(areasOf('Easy Run').includes('calf') && areasOf('Easy Run').includes('ankle'))
+  assert.deepEqual(areasOf('Back Squat'), ['back', 'knee', 'neck', 'quad'])
+  assert.ok(['elbow', 'lats', 'shoulder'].every((a) => areasOf('Pull-Up').includes(a)))
+  // AI-added exercise with no catalog row / tags
+  assert.ok([...exerciseAreas({ name: 'Box Jump' })].includes('ankle'))
+  assert.ok([...exerciseAreas({ name: 'Skull Crusher' })].includes('triceps'))
+})
+
+test('pain text: muscles, upper back, and goals are not injuries', () => {
+  assert.deepEqual([...painRegionsFromText('tweaked my left hamstring on sprints')], ['hamstring'])
+  const upper = painRegionsFromText('upper back is tight')
+  assert.ok(upper.has('lats') && !upper.has('back'))
+  const st = painState({ additional_notes: 'want bigger glutes and a stronger core', limitations: 'none' })
+  assert.equal(st.pain.size, 0)
+})
+
+const LEG_DAY = () => [S('Back Squat'), S('Romanian Deadlift'), S('Good Morning'), S('Leg Press'), S('Plank')]
+
+test('moderate hamstring pain: flagged lift and other hamstring loaders are swapped', () => {
+  const res = repairProgram(programOf(LEG_DAY()), CATALOG, {
+    ...INTERMEDIATE,
+    exercise_performance: [flagged('Romanian Deadlift', { pain_areas: ['hamstring'] })],
+  })
+  const out = names(res)
+  assert.ok(!out.includes('Romanian Deadlift') && !out.includes('Good Morning'), out.join(', '))
+  assert.ok(out.includes('Back Squat'), 'squats do not load the hamstring hard')
+  assert.ok(!out.some((n) => areasOf(n).includes('hamstring')), out.join(', '))
+  assert.ok(res.fixes.some((f) => /Romanian Deadlift.*pain flagged last week/.test(f)), res.fixes.join('\n'))
+})
+
+test('mild pain keeps the exercise; chronic limitations stay advisory', () => {
+  const mild = repairProgram(programOf(LEG_DAY()), CATALOG, {
+    ...INTERMEDIATE,
+    exercise_performance: [
+      flagged('Romanian Deadlift', { pain_severity: 1, decision: 'reduce_volume', pain_areas: ['hamstring'] }),
+    ],
+  })
+  assert.ok(names(mild).includes('Romanian Deadlift'))
+
+  const knees = repairProgram(programOf(LEG_DAY()), CATALOG, { ...INTERMEDIATE, limitations: 'bad knees' })
+  assert.ok(names(knees).includes('Back Squat'), 'chronic knee note does not strip squats')
+})
+
+test('pain_history: protected stays out (by name and area), returning is allowed', () => {
+  const push = [S('Barbell Bench Press'), S('Dumbbell Bench Press'), S('Dumbbell Row'), S('Lat Pulldown')]
+  const res = repairProgram(programOf(push), CATALOG, {
+    ...INTERMEDIATE,
+    pain_history: [{ name: 'Barbell Bench Press', weeks_ago: 2, severity: 3, areas: ['chest'], status: 'protected' }],
+  })
+  const out = names(res)
+  assert.ok(!out.some((n) => areasOf(n).includes('chest')), out.join(', '))
+  assert.ok(res.fixes.some((f) => /Barbell Bench Press.*2 weeks ago/.test(f)), res.fixes.join('\n'))
+
+  const back = repairProgram(programOf(push), CATALOG, {
+    ...INTERMEDIATE,
+    pain_history: [{ name: 'Barbell Bench Press', weeks_ago: 4, severity: 3, areas: ['chest'], status: 'returning' }],
+  })
+  assert.ok(names(back).includes('Barbell Bench Press'))
+})
+
+test('acute calf pain swaps a run for low-impact cardio', () => {
+  const res = repairProgram(programOf([cardio('Easy Run', { target_duration_seconds: 2400 }), S('Plank')]), CATALOG, {
+    ...INTERMEDIATE,
+    exercise_performance: [flagged('Leg Press', { pain_areas: ['calf'] })],
+  })
+  const ride = res.program.weeks[0].days[0].exercises.find((e) => e.name === 'Steady-State Ride')
+  assert.ok(ride, allNames(res).join(', '))
+  assert.equal(ride.target_duration_seconds, 2400)
+  assert.ok(!names(res).includes('Easy Run'))
+})
+
+test("pain on an athlete's own pick: area hits are left alone, the flagged exercise is not", () => {
+  const prior = { days: [{ exercises: [{ name: 'Good Morning', athlete_edit: 'swapped in' }, { name: 'Romanian Deadlift', athlete_edit: 'added' }] }] }
+  const res = repairProgram(programOf(LEG_DAY()), CATALOG, {
+    ...INTERMEDIATE,
+    prior_week_program: prior,
+    exercise_performance: [flagged('Romanian Deadlift', { pain_areas: ['hamstring'] })],
+  })
+  const out = names(res)
+  assert.ok(out.includes('Good Morning'), 'athlete-chosen exercise kept despite area')
+  assert.ok(!out.includes('Romanian Deadlift'), 'the flagged exercise itself still goes')
+})
+
+test('pain guard never swaps two exercises in for the same replacement', () => {
+  const res = repairProgram(programOf(LEG_DAY()), CATALOG, {
+    ...INTERMEDIATE,
+    exercise_performance: [flagged('Romanian Deadlift', { pain_areas: ['hamstring'] })],
+  })
+  const out = names(res)
+  assert.equal(new Set(out).size, out.length, out.join(', '))
 })

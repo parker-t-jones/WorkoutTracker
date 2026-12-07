@@ -35,9 +35,10 @@ All SQL is applied by hand in the Supabase **SQL editor**. Run in this order
 | 14 | `supabase/2026-11-account-deletion.sql` | Account deletion: every FK to a user gets the right `ON DELETE` (cascade personal data; `SET NULL` for `exercises.owner_id`, `workouts.created_by`, `leaderboard_groups.created_by`) plus cleanup of unused custom exercises and empty leaderboard groups — see **Account deletion & App Store** |
 | 15 | `supabase/2026-12-coach-invites.sql` | Coach email invites + training mode: `users.training_mode` (`ai` / `coached`, back-filled), `choose_training_mode` RPC + guard trigger, accepting a coach sets `coached`, `ai_generation_log` + `claim_ai_generation` (AI daily cap, checked by `generate-program`), `coach_invite_log` + service-role-only invite helpers used by the `invite-athlete` Edge Function — see **Coach email invites & training mode** |
 | 16 | `supabase/2026-12-warmups.sql` | Warm-up library (dynamic drills `warmup_mobility`, machine cardio `cardio_warmup`) for AI workouts, and `week_score_for` no longer counts warm-up rows on the leaderboard — see **Warm-ups** |
+| 17 | `supabase/2026-12-pain-detail.sql` | `exercise_notes.pain_severity` (1 mild · 2 moderate · 3 sharp) and `pain_areas` (joint / muscle keys) for pain notes — see **Pain handling** |
 
 **Always run `2026-11-hardening.sql`, then `2026-11-notes-and-editing.sql`,
-then `2026-11-account-deletion.sql`, then `2026-12-coach-invites.sql`, then `2026-12-warmups.sql` last.** If you ran an earlier copy of
+then `2026-11-account-deletion.sql`, then `2026-12-coach-invites.sql`, then `2026-12-warmups.sql`, then `2026-12-pain-detail.sql` last.** If you ran an earlier copy of
 `2026-11-notes-and-editing.sql`, re-run it (it now lets a deleted coach's
 `workouts.created_by` become NULL). If you ever re-run an older file (especially `auth.sql`,
 `coach_mode.sql`, `exercises-substitutions.sql`, `proposed-substitutions.sql`
@@ -372,6 +373,31 @@ on the leaderboard.
 
 Deploy order: run `supabase/2026-12-warmups.sql`, then
 `supabase functions deploy generate-program`, then ship the frontend.
+
+#### Pain handling
+
+When an athlete marks a note as pain they can add **how bad** (Mild /
+Moderate / Sharp) and **where** (8 joints, 10 muscles —
+`src/lib/painAreas.js`).
+
+- **Mild:** next week keeps the exercise, ~10% lighter and one set fewer
+  (`reduce_volume`). Mild on the same exercise two weeks running counts as
+  moderate.
+- **Moderate / sharp:** the exercise is swapped (vetted table, else skipped)
+  and anything that loads the named area is swapped out too. That
+  protection lasts 2 weeks (moderate) or 3 (sharp); the week after, the
+  exercise is "returning" and the model brings it back at ~60% load.
+- History: `src/lib/painHistory.js` looks back 4 weeks and sends
+  `pain_history` to `generate-program`.
+- Enforcement: `sessionRules.ts` (`painState`, the pain guard in
+  `repairSession`) works out which areas each exercise loads from its tags
+  plus movement pattern and name (`exerciseAreas`), so AI-added exercises
+  without tags are covered. Recent moderate/sharp pain is enforced; chronic
+  `limitations` stay advisory so "bad knees" can still squat. Runs that hit
+  a sore area become a bike/row/swim of the same length.
+
+Without the migration, pain notes still save (severity/areas are dropped)
+and everything falls back to treating flags as moderate.
 
 ### Account deletion & App Store
 

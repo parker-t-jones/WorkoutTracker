@@ -1,5 +1,5 @@
 -- 2026-12 demo mode: a read-only, public demo account for the portfolio link.
--- Run in the Supabase SQL editor AFTER 2026-12-warmups.sql. Safe to re-run.
+-- Run in the Supabase SQL editor AFTER 2026-12-pain-detail.sql. Safe to re-run.
 -- Re-run it after adding a new table to public (section 3 attaches the
 -- write block to every table that exists when it runs; the SQL tests fail if
 -- a table is missing it). If you re-run 2026-11-hardening.sql, re-run this

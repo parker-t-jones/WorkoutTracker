@@ -1,6 +1,7 @@
 -- 2026-12 demo seed: fills the public demo account with six weeks of
 -- realistic training data, plus two demo-only teammates for the leaderboard.
--- Run in the Supabase SQL editor AFTER 2026-12-demo-mode.sql, once the demo
+-- Run in the Supabase SQL editor AFTER 2026-12-demo-mode.sql (which comes
+-- after 2026-12-pain-detail.sql), once the demo
 -- auth user exists (README → "Portfolio demo"). Safe to re-run: every run
 -- deletes the demo accounts' data and rebuilds it with dates relative to
 -- today, so re-run it (or schedule it, see the bottom) to keep the demo's
@@ -315,6 +316,10 @@ begin
           perform demo_admin.note(p_user, we,
             'Left knee got sharp at the bottom of sets 3–4. Cut depth to just above parallel to finish.', true,
             demo_admin.log_time(d, 30));
+          -- Severity + area (2026-12-pain-detail.sql): moderate, knee.
+          update public.exercise_notes
+             set pain_severity = 2, pain_areas = array['knee']
+           where workout_exercise_id = we and user_id = p_user;
         end if;
       end if;
     end if;

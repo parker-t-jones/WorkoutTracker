@@ -56,6 +56,12 @@ export type RulesContext = {
   prior_week_program?: unknown
   /** "30 min", "45 min" … — sizes the warm-up */
   session_length?: unknown
+  /**
+   * adaptive mode: pain flags from the last few weeks, built by the app
+   * (src/lib/painHistory.js): { name, weeks_ago, severity, areas, status }.
+   * status "protected" → that exercise and those areas stay off this week.
+   */
+  pain_history?: unknown
 }
 
 export type RepairResult = {
@@ -301,40 +307,131 @@ export function classifyTier(ex: Ex, cat?: RulesCatalogEntry | null): Tier {
 
 // ── Athlete context ────────────────────────────────────────────────────────
 
-type Region = "knee" | "ankle" | "hip" | "back" | "shoulder" | "wrist"
-
-const REGION_WORDS: Array<[Region, string]> = [
-  ["knee", "knees?|patell\\w*|acl|mcl|menisc\\w*|jumper'?s knee"],
-  ["ankle", "ankles?|achilles|shin ?splints?|plantar|feet|foot"],
-  ["hip", "hips?|groin|labrum|si joint"],
-  ["back", "back|spine|spinal|lumbar|discs?|sciatica|herniat\\w*"],
-  ["shoulder", "shoulders?|rotator|labral|ac joint"],
-  ["wrist", "wrists?|elbows?|tennis elbow|golfer'?s elbow"],
+// Body areas: joints (a sore joint dislikes certain positions) and muscles
+// (a strained muscle dislikes being loaded). The same keys are used by the
+// app's pain "Where?" picker (src/lib/painAreas.js).
+export type Joint = "knee" | "ankle" | "hip" | "back" | "shoulder" | "wrist" | "elbow" | "neck"
+export type Muscle =
+  | "chest" | "lats" | "hamstring" | "quad" | "calf" | "glute" | "groin" | "biceps" | "triceps" | "abs"
+export type Area = Joint | Muscle
+const JOINTS: Joint[] = ["knee", "ankle", "hip", "back", "shoulder", "wrist", "elbow", "neck"]
+export const ALL_AREAS: Area[] = [
+  ...JOINTS,
+  "chest", "lats", "hamstring", "quad", "calf", "glute", "groin", "biceps", "triceps", "abs",
 ]
-const ALL_REGIONS: Region[] = ["knee", "ankle", "hip", "back", "shoulder", "wrist"]
-const TAG_REGIONS: Record<string, Region[]> = {
+const AREA_SET = new Set<string>(ALL_AREAS)
+
+const AREA_WORDS: Array<[Area, string]> = [
+  ["knee", "knees?|patell\\w*|acl|mcl|menisc\\w*|jumper'?s knee"],
+  ["ankle", "ankles?|achilles|shin ?splints?|plantar|feet|foot|heels?"],
+  ["hip", "hips?|labrum|si joint|hip flexors?"],
+  ["back", "back|spine|spinal|lumbar|discs?|sciatica|herniat\\w*"],
+  ["shoulder", "shoulders?|rotator( cuff)?|labral|ac joint|delts?"],
+  ["wrist", "wrists?|forearms?|carpal"],
+  ["elbow", "elbows?|tennis elbow|golfer'?s elbow"],
+  ["neck", "neck|cervical|traps?|trapezius"],
+  ["chest", "chest|pecs?|pectorals?"],
+  ["lats", "lats?|latissimus|upper back|mid back|rhomboids?"],
+  ["hamstring", "hamstrings?|hammy|hammies"],
+  ["quad", "quads?|quadriceps"],
+  ["calf", "calf|calves|achilles"],
+  ["glute", "glutes?|piriformis"],
+  ["groin", "groin|adductors?|inner thigh"],
+  ["biceps", "biceps?"],
+  ["triceps", "triceps?"],
+  ["abs", "abs|abdominals?|obliques?|hernia"],
+]
+
+const TAG_REGIONS: Record<string, Area[]> = {
   high_knee_strain: ["knee"],
   high_lower_back_load: ["back"],
   high_shoulder_strain: ["shoulder"],
   high_wrist_strain: ["wrist"],
+  high_hip_strain: ["hip"],
+  high_ankle_strain: ["ankle"],
+  high_elbow_strain: ["elbow"],
+  high_neck_load: ["neck"],
 }
 
-/** Body regions flagged in free text ("no knee issues" is not a flag). */
-export function painRegionsFromText(text: string): Set<Region> {
-  const out = new Set<Region>()
+/**
+ * Which areas an exercise loads, from its tags plus its movement pattern and
+ * name — so AI-added exercises with no tags are still covered. Joints list
+ * positions that commonly aggravate them; muscles list what loads them hard.
+ */
+const RISK_RULES: Array<{ area: Area; patterns?: Pattern[]; name?: RegExp }> = [
+  { area: "knee", patterns: ["squat", "lunge"], name: /jump|hop|bound|plyo|sprint|leg extension|step-?up|pistol|wall sit|lunge/i },
+  { area: "ankle", name: /jump|hop|bound|plyo|skip|rope|sprint|calf|\brun\b|jog|burpee|lunge/i },
+  { area: "hip", patterns: ["lunge"], name: /sumo|cossack|pistol|lateral lunge|side lunge|jump|sprint|knee raise|leg raise|mountain climber|high knee/i },
+  { area: "back", name: /deadlift|good morning|bent-?over|clean|snatch|swing|back squat|back extension|hyperextension/i },
+  { area: "shoulder", patterns: ["vertical_push", "vertical_pull", "horizontal_push"], name: /\bdip|snatch|handstand|lateral raise|upright row|overhead|swim/i },
+  { area: "wrist", name: /push-?up|front squat|clean|snatch|handstand|burpee|\bdip|wrist curl/i },
+  { area: "elbow", patterns: ["biceps", "triceps"], name: /curl|skull|pushdown|tricep|\bdip|chin-?up|pull-?up|close[- ]grip/i },
+  { area: "neck", name: /shrug|upright row|behind[- ]the[- ]neck|back squat|sit-?up|\bneck/i },
+  { area: "chest", patterns: ["horizontal_push"], name: /\bfly|\bdip|\bpec/i },
+  { area: "lats", patterns: ["vertical_pull", "horizontal_pull"], name: /pullover|\blat\b/i },
+  { area: "hamstring", patterns: ["hinge"], name: /leg curl|hamstring|nordic|sprint/i },
+  { area: "quad", patterns: ["squat", "lunge"], name: /leg extension|step-?up|wall sit|jump/i },
+  { area: "calf", name: /calf|jump|hop|bound|skip|rope|sprint|\brun\b|jog/i },
+  { area: "glute", patterns: ["hinge", "lunge"], name: /hip thrust|glute|bridge|kickback/i },
+  { area: "groin", name: /sumo|cossack|lateral lunge|side lunge|adductor|copenhagen/i },
+  { area: "biceps", patterns: ["biceps"], name: /curl|chin-?up/i },
+  { area: "triceps", patterns: ["triceps"], name: /skull|pushdown|\bdip|close[- ]grip|tricep/i },
+  { area: "abs", patterns: ["core"], name: /crunch|sit-?up|leg raise|knee raise|rollout|v-?up|toes[- ]to[- ]bar|russian twist/i },
+]
+
+/** Areas an exercise loads (tags ∪ inferred). Running/cardio by name only. */
+export function exerciseAreas(ex: Ex, cat?: RulesCatalogEntry | null): Set<Area> {
+  const out = new Set<Area>()
+  const tags = Array.isArray(cat?.contraindication_tags) ? cat!.contraindication_tags! : []
+  for (const t of tags) for (const a of TAG_REGIONS[t] ?? []) out.add(a)
+  const name = str(ex.name)
+  const pattern = classifyPattern(ex, cat)
+  for (const rule of RISK_RULES) {
+    if ((rule.patterns && rule.patterns.includes(pattern)) || (rule.name && rule.name.test(name))) {
+      out.add(rule.area)
+    }
+  }
+  // Hip thrusts / bridges are glute work, usually fine with a sore hamstring.
+  if (/hip thrust|bridge/i.test(name)) out.delete("hamstring")
+  // "Leg Curl" is hamstrings, not arms.
+  if (/leg curl/i.test(name)) {
+    out.delete("biceps")
+    out.delete("elbow")
+    out.delete("glute")
+  }
+  return out
+}
+
+/** Valid area keys from a stored list (the app's "Where?" picker). */
+export function areasFromList(list: unknown): Set<Area> {
+  const out = new Set<Area>()
+  if (Array.isArray(list)) {
+    for (const v of list) {
+      const key = str(v).toLowerCase().trim()
+      if (AREA_SET.has(key)) out.add(key as Area)
+    }
+  }
+  return out
+}
+
+/** Body areas flagged in free text ("no knee issues" is not a flag). */
+export function painRegionsFromText(text: string): Set<Area> {
+  const out = new Set<Area>()
   const t = text.toLowerCase()
   if (!t.trim() || /^\s*(none|no|n\/?a|nothing|nope)\.?\s*$/.test(t)) return out
   if (/\b(arthritis|joint pain|joints? hurt|hypermobil\w*|osteopor\w*)\b/.test(t)) {
-    ALL_REGIONS.forEach((r) => out.add(r))
+    JOINTS.forEach((r) => out.add(r))
   }
-  for (const [region, words] of REGION_WORDS) {
+  for (const [region, words] of AREA_WORDS) {
     const re = new RegExp(`\\b(${words})\\b`, "g")
     let m: RegExpExecArray | null
     while ((m = re.exec(t)) !== null) {
       const before = t.slice(Math.max(0, m.index - 30), m.index)
       if (/\b(no|without|never|not|zero)\b(\s+\S+){0,2}\s*$/.test(before)) continue
-      // "back squat" / "back day" are exercises, not a back problem.
+      // "back squat" / "back day" are exercises, not a back problem;
+      // "upper back" is the lats/rhomboids, not the lumbar spine.
       if (region === "back" && /^back\s+(squat|day|row|extension)/.test(t.slice(m.index))) continue
+      if (region === "back" && /\b(upper|mid)\s*$/.test(before)) continue
       out.add(region)
       break
     }
@@ -342,21 +439,66 @@ export function painRegionsFromText(text: string): Set<Region> {
   return out
 }
 
-function painRegions(ctx: RulesContext): Set<Region> {
-  const text = [str(ctx.limitations), str(ctx.additional_notes)].join("\n")
-  const regions = painRegionsFromText(text)
+/** Severity 1 mild · 2 moderate (default for older flags) · 3 sharp. */
+function severityOf(v: unknown): number {
+  const n = Number(v)
+  return n === 1 || n === 2 || n === 3 ? n : 2
+}
+
+type PainState = {
+  /** soft: steer replacements, warm-ups and plyometrics away from these */
+  pain: Set<Area>
+  /** acute: recent moderate/sharp pain — exercises loading these are swapped out */
+  acute: Set<Area>
+  /** exercises flagged moderate/sharp, still cooling down — swapped out */
+  blocked: Map<string, string>
+}
+
+export function painState(ctx: RulesContext): PainState {
+  // Chronic limitations: joints from limitations + additional notes (as
+  // before); muscles only from limitations, since "work on my glutes" in
+  // additional notes is a goal, not an injury.
+  const pain = painRegionsFromText(str(ctx.additional_notes))
+  for (const a of [...pain]) if (!JOINTS.includes(a as Joint)) pain.delete(a)
+  painRegionsFromText(str(ctx.limitations)).forEach((a) => pain.add(a))
+  const acute = new Set<Area>()
+  const blocked = new Map<string, string>()
+
   if (Array.isArray(ctx.exercise_performance)) {
     for (const row of ctx.exercise_performance as Ex[]) {
       if (!row || row.pain_flagged !== true) continue
+      const named = areasFromList(row.pain_areas)
+      painRegionsFromText(str(row.pain_note)).forEach((a) => named.add(a))
       const tags = Array.isArray(row.contraindication_tags) ? (row.contraindication_tags as string[]) : []
-      for (const tag of tags) for (const r of TAG_REGIONS[tag] ?? []) regions.add(r)
-      painRegionsFromText(`${str(row.name)} ${str(row.pain_note)}`).forEach((r) => regions.add(r))
+      for (const tag of tags) for (const r of TAG_REGIONS[tag] ?? []) pain.add(r)
+      named.forEach((a) => pain.add(a))
+      const serious = severityOf(row.pain_severity) >= 2 || row.decision === "substitute" || row.decision === "skip"
+      if (!serious) continue
+      named.forEach((a) => acute.add(a))
+      blocked.set(looseKey(str(row.name)), "pain flagged last week")
     }
   }
-  return regions
+
+  if (Array.isArray(ctx.pain_history)) {
+    for (const h of ctx.pain_history as Ex[]) {
+      if (!h || h.status !== "protected") continue
+      const areas = areasFromList(h.areas)
+      painRegionsFromText(str(h.note)).forEach((a) => areas.add(a))
+      areas.forEach((a) => {
+        acute.add(a)
+        pain.add(a)
+      })
+      const ago = Number(h.weeks_ago)
+      const key = looseKey(str(h.name))
+      if (key && !blocked.has(key)) {
+        blocked.set(key, `pain flagged ${ago === 1 ? "last week" : `${ago} weeks ago`}`)
+      }
+    }
+  }
+  return { pain, acute, blocked }
 }
 
-function powerRegions(ex: Ex, pattern: Pattern): Region[] {
+function powerRegions(ex: Ex, pattern: Pattern): Area[] {
   if (OLYMPIC_RE.test(str(ex.name))) return ["back", "knee", "wrist", "shoulder"]
   if (pattern === "squat" || pattern === "hinge" || pattern === "lunge") {
     return ["knee", "ankle", "hip", "back"]
@@ -411,7 +553,7 @@ export function plyoBlockReason(ctx: RulesContext): string | null {
 // ── Warm-up ────────────────────────────────────────────────────────────────
 
 type WarmupCtx = {
-  pain: Set<Region>
+  pain: Set<Area>
   protectedNames: Set<string>
   catalogByKey: Map<string, RulesCatalogEntry>
   equipment: Set<string>
@@ -434,8 +576,7 @@ function usableWarmup(
   if (ctx.protectedNames.has(looseKey(cat.name))) return { cat, why: null }
   const equip = str(cat.equipment_required).toLowerCase() || "bodyweight"
   if (!ctx.equipment.has(equip)) return { cat: null, why: `needs ${equip}` }
-  const tags = Array.isArray(cat.contraindication_tags) ? cat.contraindication_tags : []
-  const hit = tags.flatMap((t) => TAG_REGIONS[t] ?? []).filter((r) => ctx.pain.has(r))
+  const hit = [...exerciseAreas({ name: cat.name }, cat)].filter((r) => ctx.pain.has(r))
   if (hit.length) return { cat: null, why: `${hit[0]} pain flag` }
   if (wantCardio && IMPACT_WARMUP_RE.test(cat.name) && (ctx.pain.has("knee") || ctx.pain.has("ankle"))) {
     return { cat: null, why: `${ctx.pain.has("knee") ? "knee" : "ankle"} pain flag` }
@@ -664,7 +805,9 @@ type Item = {
 
 type SessionCtx = {
   plyoBlock: string | null
-  pain: Set<Region>
+  pain: Set<Area>
+  acute: Set<Area>
+  blocked: Map<string, string>
   protectedNames: Set<string>
   catalog: RulesCatalogEntry[]
   catalogByKey: Map<string, RulesCatalogEntry>
@@ -727,8 +870,7 @@ function findAlternative(
       if (tier !== "secondary_compound" && tier !== "accessory") return false
       const equip = str(c.equipment_required).toLowerCase() || "bodyweight"
       if (!ctx.equipment.has(equip)) return false
-      const tags = Array.isArray(c.contraindication_tags) ? c.contraindication_tags : []
-      if (tags.some((t) => (TAG_REGIONS[t] ?? []).some((r) => ctx.pain.has(r)))) return false
+      if ([...exerciseAreas(asEx, c)].some((r) => ctx.pain.has(r))) return false
       return true
     })
     candidates.sort(
@@ -761,6 +903,35 @@ function interleave(group: Item[], prevPattern: Pattern | null): Item[] {
     last = picked.pattern
   }
   return out
+}
+
+const LOW_IMPACT_CARDIO = ["Steady-State Ride", "Steady Row", "Steady Swim"]
+
+/** Bike / row / swim in place of a cardio row that hits a sore area. */
+function lowImpactCardio(from: Item, ctx: SessionCtx): Item | null {
+  for (const name of LOW_IMPACT_CARDIO) {
+    const cat = ctx.catalogByKey.get(looseKey(name))
+    if (!cat || looseKey(cat.name) === looseKey(from.name)) continue
+    const equip = str(cat.equipment_required).toLowerCase() || "bodyweight"
+    if (!ctx.equipment.has(equip)) continue
+    if ([...exerciseAreas({ name: cat.name }, cat)].some((a) => ctx.pain.has(a))) continue
+    const seconds = Number(from.ex.target_duration_seconds)
+    const ex: Ex = {
+      name: cat.name,
+      modality: "cardio",
+      sets: 1,
+      reps: "—",
+      weight_guidance: "easy",
+      notes: `In place of ${from.name} while that heals`,
+      target_duration_seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 1800,
+      target_distance: null,
+      distance_unit: null,
+      is_interval: false,
+      target_splits: null,
+    }
+    return { ...from, ex, name: cat.name, protected: false, labelledPair: false }
+  }
+  return null
 }
 
 function repairSession(
@@ -799,6 +970,49 @@ function repairSession(
     if (i.tier !== "main_compound" || i.pattern === "cardio") continue
     if (mainSeen.has(i.pattern)) i.tier = "secondary_compound"
     mainSeen.add(i.pattern)
+  }
+
+  // Pain guard: an exercise flagged moderate/sharp (still cooling down), or
+  // one that loads an area with recent moderate/sharp pain, is swapped for a
+  // same-region exercise that avoids it — or removed. Chronic limitations
+  // stay advisory (the model handles them), so "bad knees" can still squat.
+  {
+    const guarded: Item[] = []
+    items.forEach((i, idx) => {
+      if (i.tier === "warmup") return void guarded.push(i)
+      const key = looseKey(i.name)
+      const cat = ctx.catalogByKey.get(key) ?? null
+      const blockedWhy = ctx.blocked.get(key)
+      const hits = [...exerciseAreas(i.ex, cat)].filter((a) => ctx.acute.has(a))
+      if (!blockedWhy && (!hits.length || i.protected)) return void guarded.push(i)
+      const reason = blockedWhy ?? `${hits.join("/")} pain`
+      dropped.add(key)
+      // Replacements already made this pass count as "in the session".
+      const others = [...guarded, ...items.slice(idx + 1)]
+      if (i.pattern === "cardio") {
+        const swap = lowImpactCardio(i, ctx)
+        if (swap && !others.some((o) => looseKey(o.name) === looseKey(swap.name))) {
+          fixes.push(`${dayLabel}: Replaced ${i.name} with ${swap.name} (${reason})`)
+          return void guarded.push(swap)
+        }
+        fixes.push(`${dayLabel}: Removed ${i.name} (${reason})`)
+        return
+      }
+      const group = REGION_GROUPS.find((g) => g.includes(i.pattern)) ?? []
+      const patterns = [i.pattern, ...group.filter((p) => p !== i.pattern)].filter(
+        (p) => p === i.pattern || countPattern(others, p) < MAX_SAME_PATTERN,
+      )
+      const alt = CAPPED_PATTERNS.has(i.pattern) || group.length
+        ? findAlternative(patterns, others, ctx, dropped)
+        : null
+      if (alt) {
+        fixes.push(`${dayLabel}: Replaced ${i.name} with ${alt.cat.name} (${reason})`)
+        const tier = i.tier === "main_compound" ? "secondary_compound" : i.tier
+        return void guarded.push(makeReplacement(i, alt.cat, tier, alt.pattern))
+      }
+      fixes.push(`${dayLabel}: Removed ${i.name} (${reason})`)
+    })
+    items = guarded
   }
 
   // Plyometrics that don't fit this athlete.
@@ -924,9 +1138,12 @@ export function repairProgram(
   const cat = (Array.isArray(catalog) ? catalog : []).filter(
     (c) => c && typeof c.name === "string",
   )
+  const pain = painState(context)
   const ctx: SessionCtx = {
     plyoBlock: plyoBlockReason(context),
-    pain: painRegions(context),
+    pain: pain.pain,
+    acute: pain.acute,
+    blocked: pain.blocked,
     protectedNames: protectedNames(context),
     catalog: cat,
     catalogByKey: new Map(cat.map((c) => [looseKey(c.name), c])),

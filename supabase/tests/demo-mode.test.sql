@@ -187,8 +187,9 @@ select pg_temp.check(
     where l.user_id = (select id from d) and l.pain_flag and w.week_number = 3 and e.name = 'Back Squat') = 2,
   'week 3 Back Squat: pain flag on sets 3–4');
 select pg_temp.check(
-  exists (select 1 from public.exercise_notes n where n.user_id = (select id from d) and n.is_pain),
-  'a pain note');
+  exists (select 1 from public.exercise_notes n where n.user_id = (select id from d) and n.is_pain
+             and n.pain_severity = 2 and n.pain_areas = array['knee']),
+  'a pain note with severity and area');
 select pg_temp.check(
   (select count(*) from public.exercise_notes n where n.user_id = (select id from d) and not n.is_pain) >= 3,
   'ordinary athlete notes');

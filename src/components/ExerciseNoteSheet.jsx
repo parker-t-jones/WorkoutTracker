@@ -1,18 +1,31 @@
 import { useEffect, useRef, useState } from 'react'
 import { NOTE_MAX_LENGTH } from '../lib/notes'
+import {
+  DEFAULT_PAIN_SEVERITY,
+  PAIN_AREA_GROUPS,
+  PAIN_SEVERITIES,
+  cleanPainAreas,
+  cleanPainSeverity,
+} from '../lib/painAreas'
 
 /**
  * Bottom sheet for the athlete's note on one exercise: free-form text for
  * their trainer plus an optional "pain / discomfort" flag (drives the AI
  * swap/skip, and shows highlighted to a coach).
  *
- * onSave({ note, isPain }) and onDelete() must throw on failure (with a
+ * With pain ticked the athlete can say how bad (Mild / Moderate / Sharp)
+ * and where (joints / muscles). Mild keeps the exercise next week, lighter;
+ * moderate or sharp swaps it and protects that area for a few weeks.
+ *
+ * onSave({ note, isPain, painSeverity, painAreas }) and onDelete() must throw on failure (with a
  * user-facing message) — the sheet then stays open and shows the error.
  */
 export default function ExerciseNoteSheet({
   exerciseName,
   initialNote = '',
   initialPain = false,
+  initialSeverity = null,
+  initialAreas = [],
   hasNote = false,
   saving = false,
   onSave,
@@ -21,6 +34,10 @@ export default function ExerciseNoteSheet({
 }) {
   const [draft, setDraft] = useState(initialNote)
   const [isPain, setIsPain] = useState(initialPain)
+  const [severity, setSeverity] = useState(
+    cleanPainSeverity(initialSeverity) ?? DEFAULT_PAIN_SEVERITY,
+  )
+  const [areas, setAreas] = useState(() => cleanPainAreas(initialAreas))
   const [error, setError] = useState(null)
   const textareaRef = useRef(null)
 
@@ -40,6 +57,16 @@ export default function ExerciseNoteSheet({
 
   const trimmed = draft.trim()
   const canSave = !saving && (trimmed.length > 0 || isPain || hasNote)
+
+  function toggleArea(key) {
+    setAreas((prev) =>
+      prev.includes(key)
+        ? prev.filter((k) => k !== key)
+        : prev.length >= 6
+          ? prev
+          : cleanPainAreas([...prev, key]),
+    )
+  }
 
   async function run(fn) {
     setError(null)
@@ -63,7 +90,7 @@ export default function ExerciseNoteSheet({
         role="dialog"
         aria-modal="true"
         aria-labelledby="exercise-note-title"
-        className="relative w-full max-w-lg rounded-t-lg border border-orange-dim/40 bg-surface px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-lg"
+        className="relative max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-t-lg border border-orange-dim/40 bg-surface px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-lg"
       >
         <h2 id="exercise-note-title" className="font-display text-lg font-semibold text-ink">
           {hasNote ? 'Edit note' : 'Add note'}
@@ -94,11 +121,83 @@ export default function ExerciseNoteSheet({
           <span className="text-sm text-ink">
             This was pain / discomfort
             <span className="block text-xs text-muted">
-              Flags it for your trainer; next week swaps or skips this exercise.
-              Not medical advice.
+              Flags it for your trainer and adjusts next week. Not medical
+              advice.
             </span>
           </span>
         </label>
+
+        {isPain ? (
+          <div className="mt-1 space-y-3 rounded border border-danger/30 bg-bg px-3 py-3">
+            <fieldset>
+              <legend className="text-sm font-medium text-ink">How bad?</legend>
+              <div className="mt-2 grid grid-cols-3 gap-2">
+                {PAIN_SEVERITIES.map((s) => {
+                  const on = severity === s.value
+                  return (
+                    <button
+                      key={s.value}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => setSeverity(s.value)}
+                      className={[
+                        'min-h-11 rounded border px-2 py-1.5 text-left',
+                        on
+                          ? 'border-danger bg-danger-bg text-ink'
+                          : 'border-orange-dim/40 text-muted hover:border-orange-dim',
+                      ].join(' ')}
+                    >
+                      <span className="block text-sm font-medium">{s.label}</span>
+                      <span className="block text-[11px] leading-tight">{s.hint}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <p className="mt-1.5 text-xs text-muted">
+                {severity === 1
+                  ? 'Next week keeps this exercise, a bit lighter.'
+                  : 'Next week swaps this exercise and goes easy on that area for a few weeks, then brings it back gradually.'}
+                {severity === 3
+                  ? ' Sharp pain that doesn’t settle is worth getting checked.'
+                  : ''}
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend className="text-sm font-medium text-ink">
+                Where? <span className="font-normal text-muted">(optional)</span>
+              </legend>
+              {PAIN_AREA_GROUPS.map((group) => (
+                <div key={group.label} className="mt-2">
+                  <div className="text-[11px] uppercase tracking-wide text-muted">
+                    {group.label}
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {group.areas.map((a) => {
+                      const on = areas.includes(a.key)
+                      return (
+                        <button
+                          key={a.key}
+                          type="button"
+                          aria-pressed={on}
+                          onClick={() => toggleArea(a.key)}
+                          className={[
+                            'min-h-9 rounded-full border px-3 text-sm',
+                            on
+                              ? 'border-danger bg-danger-bg text-ink'
+                              : 'border-orange-dim/40 text-muted hover:border-orange-dim',
+                          ].join(' ')}
+                        >
+                          {a.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              ))}
+            </fieldset>
+          </div>
+        ) : null}
 
         {error ? (
           <p role="alert" className="mt-2 text-sm text-danger">
@@ -110,7 +209,16 @@ export default function ExerciseNoteSheet({
           <button
             type="button"
             disabled={!canSave}
-            onClick={() => run(() => onSave({ note: draft, isPain }))}
+            onClick={() =>
+              run(() =>
+                onSave({
+                  note: draft,
+                  isPain,
+                  painSeverity: isPain ? severity : null,
+                  painAreas: isPain ? areas : [],
+                }),
+              )
+            }
             className="min-h-11 w-full rounded bg-orange py-3 text-sm font-medium text-on-orange hover:bg-orange-dim disabled:opacity-60"
           >
             {saving ? 'Saving…' : 'Save note'}

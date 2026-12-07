@@ -29,6 +29,7 @@ import {
 import { logWeightIn } from '../lib/progress'
 import { formatDateKey } from '../lib/dates'
 import { notesByWorkoutExercise } from '../lib/notes'
+import { painDetailLabel } from '../lib/painAreas'
 import {
   isWarmupExercise,
   mainExercises,
@@ -177,6 +178,8 @@ function noteFor(we, notesMap, logs) {
     text: text || null,
     isPain: Boolean(row?.is_pain) || logPain,
     exists: Boolean(row) || logPain,
+    severity: row?.pain_severity ?? null,
+    areas: row?.pain_areas ?? [],
   }
 }
 
@@ -207,7 +210,9 @@ function NotePreview({ note }) {
         <NotebookPen aria-hidden className="mt-px h-3.5 w-3.5 shrink-0" />
       )}
       <span className="line-clamp-2 break-words">
-        {note.isPain ? 'Pain / discomfort' : 'Note'}
+        {note.isPain
+          ? `Pain${painDetailLabel(note.severity, note.areas) ? ` (${painDetailLabel(note.severity, note.areas)})` : ' / discomfort'}`
+          : 'Note'}
         {note.text ? ` — ${note.text}` : ''}
       </span>
     </p>
@@ -840,10 +845,12 @@ export default function WorkoutDetail({
           exerciseName={noteExercise.exercise?.name ?? 'Exercise'}
           initialNote={openNote.text ?? ''}
           initialPain={openNote.isPain}
+          initialSeverity={openNote.severity}
+          initialAreas={openNote.areas}
           hasNote={openNote.exists}
           saving={savingNoteId === noteExercise.id}
-          onSave={({ note, isPain }) =>
-            onSaveNote({ workoutExerciseId: noteExercise.id, note, isPain })
+          onSave={(detail) =>
+            onSaveNote({ workoutExerciseId: noteExercise.id, ...detail })
           }
           onDelete={() => onDeleteNote?.(noteExercise.id)}
           onClose={() => setNoteOpenId(null)}

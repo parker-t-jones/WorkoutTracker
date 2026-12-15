@@ -14,7 +14,7 @@ function isMissingFunctionError(err) {
   return /PGRST202|42883|could not find the function|function .* does not exist/i.test(text)
 }
 
-function GroupsSection({ groups, loading, error, onChanged }) {
+function GroupsSection({ groups, loading, error, onChanged, readOnly = false }) {
   const [code, setCode] = useState('')
   const [newName, setNewName] = useState('')
   const [busy, setBusy] = useState(null) // 'join' | 'create' | group id
@@ -101,59 +101,77 @@ function GroupsSection({ groups, loading, error, onChanged }) {
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium">{g.name}</div>
                 <div className="text-xs text-muted">
-                  {g.member_count} {g.member_count === 1 ? 'member' : 'members'} · code{' '}
-                  <span className="font-mono tracking-wider text-ink">{g.join_code}</span>
+                  {g.member_count} {g.member_count === 1 ? 'member' : 'members'}
+                  {readOnly ? null : (
+                    <>
+                      {' '}· code{' '}
+                      <span className="font-mono tracking-wider text-ink">{g.join_code}</span>
+                    </>
+                  )}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => handleCopy(g)}
-                className="shrink-0 rounded px-2 py-1 text-xs text-muted ring-1 ring-orange-dim/50 hover:bg-surface-alt hover:text-ink"
-              >
-                {copiedId === g.id ? 'Copied' : 'Copy code'}
-              </button>
-              <button
-                type="button"
-                disabled={busy === g.id}
-                onClick={() => handleLeave(g)}
-                className="shrink-0 rounded px-2 py-1 text-xs text-muted hover:bg-surface-alt hover:text-ink disabled:opacity-60"
-              >
-                Leave
-              </button>
+              {readOnly ? null : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(g)}
+                    className="shrink-0 rounded px-2 py-1 text-xs text-muted ring-1 ring-orange-dim/50 hover:bg-surface-alt hover:text-ink"
+                  >
+                    {copiedId === g.id ? 'Copied' : 'Copy code'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy === g.id}
+                    onClick={() => handleLeave(g)}
+                    className="shrink-0 rounded px-2 py-1 text-xs text-muted hover:bg-surface-alt hover:text-ink disabled:opacity-60"
+                  >
+                    Leave
+                  </button>
+                </>
+              )}
             </li>
           ))}
         </ul>
       )}
 
-      <form onSubmit={handleJoin} className="mt-3 flex gap-2">
-        <input
-          value={code}
-          onChange={(e) => setCode(e.target.value.toUpperCase())}
-          placeholder="Join code"
-          maxLength={12}
-          autoCapitalize="characters"
-          autoComplete="off"
-          aria-label="Group join code"
-          className={`${inputClass} font-mono tracking-wider`}
-        />
-        <button type="submit" disabled={busy != null || !code.trim()} className={buttonClass}>
-          {busy === 'join' ? 'Joining…' : 'Join a group'}
-        </button>
-      </form>
+      {readOnly ? (
+        <p className="mt-3 text-xs text-muted">
+          In your own account you create a group, share its 6-character code,
+          and see everyone who joins here.
+        </p>
+      ) : (
+        <>
+          <form onSubmit={handleJoin} className="mt-3 flex gap-2">
+            <input
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              placeholder="Join code"
+              maxLength={12}
+              autoCapitalize="characters"
+              autoComplete="off"
+              aria-label="Group join code"
+              className={`${inputClass} font-mono tracking-wider`}
+            />
+            <button type="submit" disabled={busy != null || !code.trim()} className={buttonClass}>
+              {busy === 'join' ? 'Joining…' : 'Join a group'}
+            </button>
+          </form>
 
-      <form onSubmit={handleCreate} className="mt-2 flex gap-2">
-        <input
-          value={newName}
-          onChange={(e) => setNewName(e.target.value)}
-          placeholder="New group name"
-          maxLength={60}
-          aria-label="New group name"
-          className={inputClass}
-        />
-        <button type="submit" disabled={busy != null || !newName.trim()} className={buttonClass}>
-          {busy === 'create' ? 'Creating…' : 'Create group'}
-        </button>
-      </form>
+          <form onSubmit={handleCreate} className="mt-2 flex gap-2">
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="New group name"
+              maxLength={60}
+              aria-label="New group name"
+              className={inputClass}
+            />
+            <button type="submit" disabled={busy != null || !newName.trim()} className={buttonClass}>
+              {busy === 'create' ? 'Creating…' : 'Create group'}
+            </button>
+          </form>
+        </>
+      )}
 
       {message ? (
         <p
@@ -170,7 +188,8 @@ function GroupsSection({ groups, loading, error, onChanged }) {
   )
 }
 
-export default function LeaderboardView({ currentUserId }) {
+/** readOnly (public demo): groups are listed, but can't be joined, created or left. */
+export default function LeaderboardView({ currentUserId, readOnly = false }) {
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -341,6 +360,7 @@ export default function LeaderboardView({ currentUserId }) {
           loading={groupsLoading}
           error={groupsError}
           onChanged={handleGroupsChanged}
+          readOnly={readOnly}
         />
       )}
 

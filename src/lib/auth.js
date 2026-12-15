@@ -1,4 +1,5 @@
 import { supabase } from './supabase'
+import { demo } from './demo'
 
 function assertSupabase() {
   if (!supabase) {
@@ -41,10 +42,20 @@ export async function signIn({ email, password }) {
   return data
 }
 
-export async function signOut() {
+/**
+ * local: end only this device's session. The shared demo account must use
+ * it — the default (global) revokes every visitor's demo session.
+ */
+export async function signOut({ local = false } = {}) {
   const client = assertSupabase()
-  const { error } = await client.auth.signOut()
+  const { error } = await client.auth.signOut(local ? { scope: 'local' } : undefined)
   if (error) throw error
+}
+
+/** Sign in as the public read-only demo (VITE_DEMO_EMAIL / _PASSWORD). */
+export async function signInDemo() {
+  if (!demo.enabled) throw new Error('The demo isn’t available right now.')
+  return signIn({ email: demo.email, password: demo.password })
 }
 
 export async function requestPasswordReset(email) {

@@ -33,6 +33,8 @@ export default function AuthScreen({
   noticeTone = 'success',
   /** Invite mode: the coach's name from the invite (user_metadata.coach_name). */
   inviterName = null,
+  /** Signs in as the read-only demo; hidden when not provided (demo not configured). */
+  onTryDemo = null,
 }) {
   // login | signup | forgot | recovery | invite (recovery's form, for a
   // coach invite link: the invited account has no password yet)
@@ -47,6 +49,44 @@ export default function AuthScreen({
   const [busy, setBusy] = useState(false)
   // Recovery: show confirmation and wait for "Continue" so it's actually seen.
   const [passwordUpdated, setPasswordUpdated] = useState(false)
+  const [demoBusy, setDemoBusy] = useState(false)
+  const [demoError, setDemoError] = useState(null)
+
+  async function handleTryDemo() {
+    if (!onTryDemo || demoBusy) return
+    setDemoBusy(true)
+    setDemoError(null)
+    try {
+      await onTryDemo()
+    } catch (err) {
+      console.error(err)
+      setDemoError('Couldn’t open the demo — try again in a moment.')
+      setDemoBusy(false)
+    }
+  }
+
+  const demoSection = onTryDemo ? (
+    <div className="mt-8 border-t border-orange-dim/30 pt-6">
+      <button
+        type="button"
+        onClick={handleTryDemo}
+        disabled={demoBusy}
+        className="w-full rounded border border-dashed border-orange-dim/60 bg-surface px-4 py-4 text-left hover:border-orange disabled:opacity-60"
+      >
+        <div className="font-display text-lg font-semibold tracking-tight">
+          {demoBusy ? 'Opening the demo…' : 'Try the demo'}
+        </div>
+        <div className="mt-1 text-sm text-muted">
+          Look around a sample account with six weeks of training — no sign-up.
+        </div>
+      </button>
+      {demoError ? (
+        <p role="alert" className="mt-2 rounded bg-danger-bg px-3 py-2 text-sm text-danger">
+          {demoError}
+        </p>
+      ) : null}
+    </div>
+  ) : null
 
   async function handleSubmit(e) {
     e.preventDefault()
@@ -155,6 +195,8 @@ export default function AuthScreen({
             </button>
           </div>
         ) : null}
+
+        {roleDenied ? null : demoSection}
       </div>
     )
   }
@@ -353,6 +395,24 @@ export default function AuthScreen({
             Already have an account? Sign in
           </button>
         )}
+        {mode === 'login' && onTryDemo ? (
+          <div>
+            Just looking?{' '}
+            <button
+              type="button"
+              className="underline hover:text-ink disabled:opacity-60"
+              disabled={demoBusy}
+              onClick={handleTryDemo}
+            >
+              {demoBusy ? 'Opening the demo…' : 'Try the demo'}
+            </button>
+            {demoError ? (
+              <p role="alert" className="mt-2 text-danger">
+                {demoError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
         {setsPassword && onCancel && (
           <button
             type="button"

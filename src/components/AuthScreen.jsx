@@ -133,7 +133,7 @@ export default function AuthScreen({
       <div className="mx-auto max-w-lg px-4 py-12">
         <header className="mb-8">
           <h1 className="font-display text-2xl font-semibold tracking-tight">
-            Workout Tracker
+            Elyte
           </h1>
           <p className="mt-2 text-sm text-muted">
             Choose how you want to sign in.
@@ -250,7 +250,7 @@ export default function AuthScreen({
               : mode === 'recovery'
                 ? 'Choose a new password for your account.'
                 : mode === 'invite'
-                  ? `${inviterName ? `${inviterName} invited you` : 'You’ve been invited'} to Workout Tracker. Choose a password so you can sign in next time.`
+                  ? `${inviterName ? `${inviterName} invited you` : 'You’ve been invited'} to Elyte. Choose a password so you can sign in next time.`
                   : 'Sign in to see your program and logs.'}
         </p>
       </header>

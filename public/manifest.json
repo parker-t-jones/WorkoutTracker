@@ -1,7 +1,7 @@
 {
-  "name": "Workout Tracker",
-  "short_name": "Workouts",
-  "description": "Personal gym tracking and training programs",
+  "name": "Elyte",
+  "short_name": "Elyte",
+  "description": "Coach & AI Trainer",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -140,7 +140,7 @@ export default function AthletesView({ coachId, rosterNonce = 0 }) {
           Invite an athlete
         </label>
         <p className="mt-1 text-xs text-muted">
-          No account yet? They’ll get an email to join Workout Tracker under you.
+          No account yet? They’ll get an email to join Elyte under you.
         </p>
         <div className="mt-3 flex gap-2">
           <input

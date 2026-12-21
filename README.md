@@ -1,4 +1,6 @@
-# Workout Tracker
+# Elyte
+
+> Coach & AI Trainer. (Formerly "Workout Tracker" — the repo name is unchanged.)
 
 Personal gym-tracking app (see `PLAN.md`).
 
@@ -156,7 +158,7 @@ never sees onboarding). Picking *Sign in as a Coach* on an account without
 **Invite flow.** (Needs `2026-12-coach-invites.sql` and the
 `invite-athlete` function — see *Coach email invites & training mode*.)
 1. Coaching → **Athletes** → *Invite an athlete* → their email. No account
-   needed: someone new gets a "Coach X invited you to Workout Tracker" email.
+   needed: someone new gets a "Coach X invited you to Elyte" email.
 2. They tap the link → **Set your password** → "Coach X invited you" →
    **Accept** (or Decline). An athlete who already has an account sees the
    same screen when they open the app (AI-trainer users: Account → *Coach*).
@@ -297,7 +299,7 @@ existing accounts only.
 Right now auth emails (confirm sign-up, reset password, invites) come from
 Supabase's built-in sender: a Supabase address, a few emails per hour, and
 only to members of your Supabase team — fine for testing, not for users. To
-send them **from Workout Tracker**:
+send them **from Elyte**:
 
 1. **Custom SMTP** — e.g. [Resend](https://resend.com) with a domain you own:
    add the domain in Resend and create the DNS records it shows (SPF / DKIM,
@@ -306,7 +308,7 @@ send them **from Workout Tracker**:
 2. Dashboard → **Authentication → Emails → SMTP Settings** → enable custom
    SMTP: host `smtp.resend.com`, port `465`, username `resend`, password =
    the Resend API key, sender email `no-reply@<your domain>`, sender name
-   `Workout Tracker`.
+   `Elyte`.
 3. Dashboard → **Authentication → Rate Limits**: raise *emails per hour*
    (only editable once custom SMTP is on; 30 is the default).
 4. **Templates.** `supabase/templates/*.html` are branded versions of the

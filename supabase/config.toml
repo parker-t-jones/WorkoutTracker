@@ -259,27 +259,27 @@ otp_expiry = 3600
 # admin_email = "admin@email.com"
 # sender_name = "Admin"
 
-# Branded "Workout Tracker" emails. Local dev reads these files; a hosted
+# Branded "Elyte" emails. Local dev reads these files; a hosted
 # project needs them pasted in Dashboard → Authentication → Email Templates
 # or pushed with scripts/push-email-templates.sh (see README "Email sending").
 [auth.email.template.invite]
-subject = "{{ if .Data.coach_name }}{{ .Data.coach_name }} invited you to Workout Tracker{{ else }}You're invited to Workout Tracker{{ end }}"
+subject = "{{ if .Data.coach_name }}{{ .Data.coach_name }} invited you to Elyte{{ else }}You're invited to Elyte{{ end }}"
 content_path = "./supabase/templates/invite.html"
 
 [auth.email.template.confirmation]
-subject = "Confirm your Workout Tracker account"
+subject = "Confirm your Elyte account"
 content_path = "./supabase/templates/confirmation.html"
 
 [auth.email.template.recovery]
-subject = "Reset your Workout Tracker password"
+subject = "Reset your Elyte password"
 content_path = "./supabase/templates/recovery.html"
 
 [auth.email.template.magic_link]
-subject = "Your Workout Tracker sign-in link"
+subject = "Your Elyte sign-in link"
 content_path = "./supabase/templates/magic_link.html"
 
 [auth.email.template.email_change]
-subject = "Confirm your new Workout Tracker email"
+subject = "Confirm your new Elyte email"
 content_path = "./supabase/templates/email_change.html"
 
 # Uncomment to customize notification email template

@@ -38,6 +38,7 @@ All SQL is applied by hand in the Supabase **SQL editor**. Run in this order
 | 17 | `supabase/2026-12-pain-detail.sql` | `exercise_notes.pain_severity` (1 mild · 2 moderate · 3 sharp) and `pain_areas` (joint / muscle keys) for pain notes — see **Pain handling** |
 | 18 | `supabase/2026-12-demo-mode.sql` | Read-only public demo: `users.is_demo`, a write block on every table (incl. inside RPCs), restrictive storage policies, demo/real isolation for leaderboard groups and coach links, `family_leaderboard` demo filter, and an `auth.users` guard so the Auth API can't change the demo's password/email — see **Portfolio demo** |
 | 19 | `supabase/2026-12-demo-seed.sql` | *Only after creating the demo auth user:* rebuilds the demo account's six weeks of data + two demo teammates (re-run to refresh dates) — see **Portfolio demo** |
+| 20 | `supabase/2026-12-arms.sql` | Arm library: 9 biceps + 10 triceps exercises (`movement_pattern` `biceps` / `triceps`, elbow/wrist/shoulder tags) and vetted swaps between them. Re-run after `seed-substitutions.sql`, which clears all swaps |
 
 **Always run `2026-11-hardening.sql`, then `2026-11-notes-and-editing.sql`,
 then `2026-11-account-deletion.sql`, then `2026-12-coach-invites.sql`, then `2026-12-warmups.sql`, then `2026-12-pain-detail.sql`, then `2026-12-demo-mode.sql` last** (and `2026-12-demo-seed.sql` after it). Re-run `2026-12-demo-mode.sql` whenever a new table is added (it attaches the demo write block to every table that exists). If you ran an earlier copy of

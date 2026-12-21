@@ -45,6 +45,12 @@ const CATALOG = [
   C('Easy Run', 'cardio_run', 'bodyweight', [], 'cardio'),
   C('Steady Swim', 'cardio_swim', 'pool', [], 'cardio'),
   C('Steady-State Ride', 'cardio_cycle', 'bike', [], 'cardio'),
+  // supabase/2026-12-arms.sql
+  C('Dumbbell Curl', 'biceps', 'dumbbell'),
+  C('Hammer Curl', 'biceps', 'dumbbell'),
+  C('Triceps Pushdown', 'triceps', 'cable'),
+  C('Close-Grip Bench Press', 'triceps', 'barbell', ['high_wrist_strain', 'high_shoulder_strain']),
+  C('Skull Crusher', 'triceps', 'barbell', ['high_elbow_strain']),
   C('Good Morning', 'hinge', 'barbell', ['high_lower_back_load']),
   C('Leg Curl', 'other', 'machine'),
   C('Barbell Curl', 'biceps', 'barbell'),
@@ -611,4 +617,36 @@ test('pain guard never swaps two exercises in for the same replacement', () => {
   })
   const out = names(res)
   assert.equal(new Set(out).size, out.length, out.join(', '))
+})
+
+test('arm exercises: classed as accessories, by library pattern not name', () => {
+  assert.equal(classifyPattern({ name: 'Close-Grip Bench Press' }, catOf('Close-Grip Bench Press')), 'triceps')
+  assert.equal(classifyTier({ name: 'Dumbbell Curl' }, catOf('Dumbbell Curl')), 'accessory')
+  const day = [S('Barbell Bench Press'), S('Dumbbell Bench Press'), S('Close-Grip Bench Press'), S('Dumbbell Row'), S('Dumbbell Curl')]
+  const res = repairProgram(programOf(day), CATALOG, INTERMEDIATE)
+  assert.ok(names(res).includes('Close-Grip Bench Press'), 'not cut as a third horizontal push')
+  const order = names(res)
+  assert.ok(order.indexOf('Dumbbell Curl') > order.indexOf('Barbell Bench Press'))
+})
+
+test('elbow pain swaps elbow-heavy arm work for a kinder option', () => {
+  const day = [S('Barbell Bench Press'), S('Dumbbell Row'), S('Skull Crusher')]
+  const res = repairProgram(programOf(day), CATALOG, {
+    ...INTERMEDIATE,
+    exercise_performance: [flagged('Skull Crusher', { pain_areas: ['elbow'] })],
+  })
+  assert.ok(!names(res).includes('Skull Crusher'))
+})
+
+test('arm names without a library row still read as arm work', () => {
+  assert.equal(classifyPattern({ name: 'Overhead Triceps Extension' }), 'triceps')
+  assert.equal(classifyPattern({ name: 'Close-Grip Bench Press' }), 'triceps')
+  assert.equal(classifyPattern({ name: 'Leg Curl' }), 'hinge')
+  assert.equal(classifyPattern({ name: 'Zottman Curl' }), 'biceps')
+})
+
+test('close-grip pulls are still pulls', () => {
+  assert.equal(classifyPattern({ name: 'Close-Grip Lat Pulldown' }), 'vertical_pull')
+  assert.equal(classifyPattern({ name: 'Close-Grip Seated Row' }), 'horizontal_pull')
+  assert.equal(classifyPattern({ name: 'Close-Grip Push-Up' }), 'triceps')
 })

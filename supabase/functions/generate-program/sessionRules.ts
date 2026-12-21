@@ -209,12 +209,12 @@ const NAME_PATTERNS: Array<[RegExp, Pattern]> = [
   [/split squat|lunge|step-?up|single[- ]leg|pistol|cossack|skater|\bhops?\b|\bbound/i, "lunge"],
   [/broad jump|deadlift|\brdl\b|good morning|hip thrust|glute bridge|swing|\bclean\b|\bsnatch\b|back extension|hyperextension|leg curl|hamstring curl|nordic|pull-through|med(icine)?[ -]?ball (scoop|overhead throw)/i, "hinge"],
   [/squat|leg press|hack|box jump|squat jump|jump squat|tuck jump|\bjumps?\b|leg extension|wall sit|wall ball|pogo/i, "squat"],
+  [/tricep|skull ?crusher|kickback|pushdown|push-down|close[- ]grip (bench|press|push)/i, "triceps"],
   [/pull-?ups?|chin-?ups?|pulldown|pull-down|muscle-?up/i, "vertical_pull"],
   [/\brows?\b|face pull|reverse fly|pull-apart|rear delt/i, "horizontal_pull"],
   [/overhead|shoulder press|military|push press|\bjerk\b|pike|handstand|arnold|lateral raise|front raise|landmine press|z press/i, "vertical_push"],
   [/bench|chest press|push-?up|\bdips?\b|chest fly|\bfly\b|\bflyes?\b|chest pass|floor press/i, "horizontal_push"],
-  [/tricep|skull ?crusher|kickback|pushdown|push-down|close[- ]grip/i, "triceps"],
-  [/curl/i, "biceps"],
+  [/(?<!leg )curl/i, "biceps"],
 ]
 
 const CATALOG_PATTERNS: Record<string, Pattern> = {
@@ -228,6 +228,8 @@ const CATALOG_PATTERNS: Record<string, Pattern> = {
   vertical_pull: "vertical_pull",
   core: "core",
   carry: "carry",
+  biceps: "biceps",
+  triceps: "triceps",
 }
 
 function str(v: unknown): string {
@@ -275,6 +277,9 @@ export function classifyPattern(ex: Ex, cat?: RulesCatalogEntry | null): Pattern
   // squat (Bulgarian Split Squat): it isn't a third bilateral squat.
   if (/split squat|lunge|step-?up|single[- ]leg|pistol/i.test(name)) return "lunge"
   const fromCatalog = CATALOG_PATTERNS[str(cat?.movement_pattern)]
+  // Arm work filed as biceps/triceps stays arm work even when its name looks
+  // like a press ("Close-Grip Bench Press", "Overhead Triceps Extension").
+  if (fromCatalog === "biceps" || fromCatalog === "triceps") return fromCatalog
   if (fromCatalog && !isPower(ex) && !ISOLATION_RE.test(name)) return fromCatalog
   for (const [re, pattern] of NAME_PATTERNS) {
     if (re.test(name)) return pattern
@@ -365,7 +370,7 @@ const RISK_RULES: Array<{ area: Area; patterns?: Pattern[]; name?: RegExp }> = [
   { area: "back", name: /deadlift|good morning|bent-?over|clean|snatch|swing|back squat|back extension|hyperextension/i },
   { area: "shoulder", patterns: ["vertical_push", "vertical_pull", "horizontal_push"], name: /\bdip|snatch|handstand|lateral raise|upright row|overhead|swim/i },
   { area: "wrist", name: /push-?up|front squat|clean|snatch|handstand|burpee|\bdip|wrist curl/i },
-  { area: "elbow", patterns: ["biceps", "triceps"], name: /curl|skull|pushdown|tricep|\bdip|chin-?up|pull-?up|close[- ]grip/i },
+  { area: "elbow", patterns: ["biceps", "triceps"], name: /curl|skull|pushdown|tricep|\bdip|chin-?up|pull-?up|close[- ]grip (bench|press|push)/i },
   { area: "neck", name: /shrug|upright row|behind[- ]the[- ]neck|back squat|sit-?up|\bneck/i },
   { area: "chest", patterns: ["horizontal_push"], name: /\bfly|\bdip|\bpec/i },
   { area: "lats", patterns: ["vertical_pull", "horizontal_pull"], name: /pullover|\blat\b/i },
@@ -375,7 +380,7 @@ const RISK_RULES: Array<{ area: Area; patterns?: Pattern[]; name?: RegExp }> = [
   { area: "glute", patterns: ["hinge", "lunge"], name: /hip thrust|glute|bridge|kickback/i },
   { area: "groin", name: /sumo|cossack|lateral lunge|side lunge|adductor|copenhagen/i },
   { area: "biceps", patterns: ["biceps"], name: /curl|chin-?up/i },
-  { area: "triceps", patterns: ["triceps"], name: /skull|pushdown|\bdip|close[- ]grip|tricep/i },
+  { area: "triceps", patterns: ["triceps"], name: /skull|pushdown|\bdip|close[- ]grip (bench|press|push)|tricep/i },
   { area: "abs", patterns: ["core"], name: /crunch|sit-?up|leg raise|knee raise|rollout|v-?up|toes[- ]to[- ]bar|russian twist/i },
 ]
 

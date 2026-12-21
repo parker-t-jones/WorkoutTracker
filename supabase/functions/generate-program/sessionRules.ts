@@ -550,6 +550,44 @@ export function plyoBlockReason(ctx: RulesContext): string | null {
   return null
 }
 
+// ── Weight guidance vs equipment ───────────────────────────────────────────
+// The model sometimes writes "bodyweight" for a dumbbell lift or dumbbell
+// loads for a bodyweight move. Fix the guidance to match the library's
+// equipment. Keep in step with swapGuidance in src/lib/workoutEditing.js.
+
+const LOADED_EQUIPMENT = new Set(["barbell", "dumbbell", "kettlebell", "cable", "machine"])
+const BODYWEIGHT_RE = /\bbody ?weight\b|\bbw\b/i
+const KIT_LOAD_RE = /\d\s*(lb|lbs|kg)\b|\b(dumbbells?|barbell|kettlebells?|cable|machine|plates?)\b/i
+const ADDED_LOAD_RE = /\b(add(ed)?|weighted|vest|belt|plus)\b|\+/i
+const EFFORT_RE = /RPE\s*\d+(\.\d)?(\s*[-–]\s*\d+(\.\d)?)?|\d+\s*(-\s*\d+\s*)?RIR/i
+
+export function fitGuidanceToEquipment(guidance: string, equipment: string): string {
+  const g = guidance.trim()
+  const eq = equipment.toLowerCase().trim()
+  if (!g || !eq) return g
+  const effort = g.match(EFFORT_RE)?.[0]
+  if (LOADED_EQUIPMENT.has(eq) && BODYWEIGHT_RE.test(g) && !/\d\s*(lb|lbs|kg)\b/i.test(g)) {
+    return effort ? `moderate, ${effort}` : "moderate, RPE 7"
+  }
+  if (eq === "bodyweight" && KIT_LOAD_RE.test(g) && !ADDED_LOAD_RE.test(g)) {
+    return effort ? `bodyweight, ${effort}` : "bodyweight"
+  }
+  return g
+}
+
+function fixDayGuidance(exercises: Ex[], ctx: { catalogByKey: Map<string, RulesCatalogEntry> }, dayLabel: string, fixes: string[]): Ex[] {
+  return exercises.map((ex) => {
+    if (ex.modality === "cardio") return ex
+    const cat = ctx.catalogByKey.get(looseKey(str(ex.name)))
+    if (!cat || isWarmup(ex, cat)) return ex
+    const before = str(ex.weight_guidance)
+    const after = fitGuidanceToEquipment(before, str(cat.equipment_required))
+    if (after === before.trim()) return ex
+    fixes.push(`${dayLabel}: ${str(ex.name)} guidance "${before}" → "${after}" (it's a ${str(cat.equipment_required)} exercise)`)
+    return { ...ex, weight_guidance: after }
+  })
+}
+
 // ── Warm-up ────────────────────────────────────────────────────────────────
 
 type WarmupCtx = {
@@ -1165,7 +1203,12 @@ export function repairProgram(
         if (!day || typeof day !== "object") return day
         const { warmup: _warmup, ...rest } = day
         const label = `Day ${str(day.day_number) || "?"}`
-        const exercises = applyWarmup(day, dayIndex, warmCtx, label, fixes)
+        const exercises = fixDayGuidance(
+          applyWarmup(day, dayIndex, warmCtx, label, fixes),
+          warmCtx,
+          label,
+          fixes,
+        )
         if (!exercises.length) return rest
         const res = repairSession(exercises, ctx, label, fixes)
         if (res.shortfall) shortfalls.push(res.shortfall)

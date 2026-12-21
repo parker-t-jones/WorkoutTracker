@@ -279,3 +279,58 @@ test('defaultsForAdd: cardio gets structured targets LogCardio can use', () => {
   assert.ok(Array.isArray(intervals.target_splits) && intervals.target_splits.length > 0)
   assert.equal(intervals.target_duration_seconds, null)
 })
+
+// ── Swap guidance ───────────────────────────────────────────────────────────
+import { swapGuidance } from '../src/lib/workoutEditing.js'
+import { fitGuidanceToEquipment } from '../supabase/functions/generate-program/sessionRules.ts'
+
+const eq = (name, equipment_required, modality = 'strength') => ({ id: name, name, equipment_required, modality })
+const INVERTED = eq('Inverted Row', 'bodyweight')
+const DB_ROW = eq('Dumbbell Row', 'dumbbell')
+const DB_BENCH = eq('Dumbbell Bench Press', 'dumbbell')
+const BB_BENCH = eq('Barbell Bench Press', 'barbell')
+const PUSH_UP = eq('Push-Up', 'bodyweight')
+const PULL_UP = eq('Pull-Up', 'bodyweight')
+
+test('swap: bodyweight guidance does not carry onto a loaded lift', () => {
+  assert.equal(swapGuidance('bodyweight, adjust body angle for difficulty', INVERTED, DB_ROW), 'moderate, RPE 7')
+  assert.equal(swapGuidance('bodyweight, RPE 8', INVERTED, DB_ROW), 'moderate, RPE 8')
+})
+
+test('swap: loads do not carry across equipment', () => {
+  assert.equal(swapGuidance('55-60 lb dumbbells, press explosively', DB_BENCH, BB_BENCH), 'moderate, RPE 7')
+  assert.equal(swapGuidance('55-60 lb dumbbells, RPE 7-8', DB_BENCH, PUSH_UP), 'bodyweight, RPE 7-8')
+  assert.equal(swapGuidance('2 RIR', DB_BENCH, BB_BENCH), '2 RIR', 'effort-only guidance still fits')
+})
+
+test('swap: guidance that still fits is kept', () => {
+  assert.equal(swapGuidance('55 lb dumbbells', DB_BENCH, DB_ROW), '55 lb dumbbells', 'same equipment')
+  assert.equal(swapGuidance('bodyweight', INVERTED, PULL_UP), 'bodyweight')
+  assert.equal(swapGuidance('bodyweight + 10 lb vest', INVERTED, PULL_UP), 'bodyweight + 10 lb vest')
+  assert.equal(swapGuidance('moderate, RPE 7', BB_BENCH, PUSH_UP), 'moderate, RPE 7')
+})
+
+test('swapPatch rewrites guidance only when it changes', () => {
+  const we = { exercise: INVERTED, weight_guidance: 'bodyweight, adjust body angle', athlete_edits: null }
+  const patch = swapPatch(we, DB_ROW)
+  assert.equal(patch.weight_guidance, 'moderate, RPE 7')
+  assert.equal(patch.exercise_id, 'Dumbbell Row')
+  assert.equal(patch.notes, '')
+  const same = swapPatch({ exercise: DB_BENCH, weight_guidance: 'RPE 7' }, DB_ROW)
+  assert.equal('weight_guidance' in same, false)
+})
+
+test('server guidance check agrees with the app for equipment mismatches', () => {
+  for (const [g, to] of [
+    ['bodyweight, adjust body angle for difficulty', 'dumbbell'],
+    ['bodyweight; add pause at top if strong', 'dumbbell'],
+    ['bodyweight, RPE 8', 'cable'],
+    ['55-60 lb dumbbells', 'bodyweight'],
+    ['bodyweight + 10 lb vest', 'bodyweight'],
+    ['moderate, RPE 7', 'dumbbell'],
+    ['35-40 lb dumbbells', 'dumbbell'],
+  ]) {
+    assert.equal(fitGuidanceToEquipment(g, to), swapGuidance(g, { equipment_required: to }, { equipment_required: to }), g)
+  }
+  assert.equal(fitGuidanceToEquipment('bodyweight; add pause at top if strong', 'dumbbell'), 'moderate, RPE 7')
+})

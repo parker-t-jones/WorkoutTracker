@@ -612,3 +612,12 @@ test('pain guard never swaps two exercises in for the same replacement', () => {
   const out = names(res)
   assert.equal(new Set(out).size, out.length, out.join(', '))
 })
+
+test("model guidance that contradicts the library's equipment is fixed", () => {
+  const day = [S('Barbell Bench Press'), { ...S('Lateral Raise'), weight_guidance: 'bodyweight; add pause at top if strong' }, { ...S('Pull-Up'), weight_guidance: 'bodyweight' }]
+  const res = repairProgram(programOf(day), CATALOG, INTERMEDIATE)
+  const rows = res.program.weeks[0].days[0].exercises
+  assert.equal(rows.find((e) => e.name === 'Lateral Raise').weight_guidance, 'moderate, RPE 7')
+  assert.equal(rows.find((e) => e.name === 'Pull-Up').weight_guidance, 'bodyweight')
+  assert.ok(res.fixes.some((f) => /Lateral Raise guidance/.test(f)), res.fixes.join('\n'))
+})

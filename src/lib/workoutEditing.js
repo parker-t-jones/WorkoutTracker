@@ -119,13 +119,58 @@ export function swapBlockedReason(current, candidate) {
   return null
 }
 
+const LOADED_EQUIPMENT = new Set(['barbell', 'dumbbell', 'kettlebell', 'cable', 'machine'])
+const BODYWEIGHT_RE = /\bbody ?weight\b|\bbw\b/i
+const LOAD_RE = /\d\s*(lb|lbs|kg)\b|\b(dumbbells?|barbell|kettlebells?|cable|machine|plates?)\b/i
+const ADDED_LOAD_RE = /\b(add(ed)?|weighted|vest|belt|plus|\+)\b|\+/i
+const EFFORT_RE = /RPE\s*\d+(\.\d)?(\s*[-–]\s*\d+(\.\d)?)?|\d+\s*(-\s*\d+\s*)?RIR/i
+
+function equipmentOf(exercise) {
+  return String(exercise?.equipment_required ?? '').toLowerCase().trim()
+}
+
 /**
- * Patch for swapping a prescribed exercise: keeps sets / reps / guidance and
- * cardio targets, clears exercise-specific notes.
+ * Weight guidance that still makes sense after swapping `from` → `to`.
+ * Loads don't transfer between equipment ("55 lb dumbbells" → barbell) and
+ * "bodyweight" doesn't fit a loaded lift (Inverted Row → Dumbbell Row), so
+ * those become effort guidance; the RPE is kept when there is one. Guidance
+ * that still fits is returned unchanged. Keep in step with
+ * fitGuidanceToEquipment in generate-program/sessionRules.ts.
+ */
+export function swapGuidance(guidance, from, to) {
+  const g = String(guidance ?? '').trim()
+  const toEq = equipmentOf(to)
+  const fromEq = equipmentOf(from)
+  if (!g || !toEq) return g
+  const effort = g.match(EFFORT_RE)?.[0]
+  if (LOADED_EQUIPMENT.has(toEq)) {
+    const saysBodyweight = BODYWEIGHT_RE.test(g) && !/\d\s*(lb|lbs|kg)\b/i.test(g)
+    const loadFromOtherKit = fromEq && fromEq !== toEq && LOAD_RE.test(g)
+    if (saysBodyweight || loadFromOtherKit) return effort ? `moderate, ${effort}` : 'moderate, RPE 7'
+    return g
+  }
+  if (toEq === 'bodyweight' && LOAD_RE.test(g) && !ADDED_LOAD_RE.test(g)) {
+    return effort ? `bodyweight, ${effort}` : 'bodyweight'
+  }
+  if (toEq === 'bands' && (LOAD_RE.test(g) || BODYWEIGHT_RE.test(g))) {
+    return effort ? `moderate band, ${effort}` : 'moderate band'
+  }
+  return g
+}
+
+/**
+ * Patch for swapping a prescribed exercise: keeps sets / reps and cardio
+ * targets, rewrites weight guidance that doesn't fit the new exercise's
+ * equipment (swapGuidance), and clears exercise-specific notes.
  */
 export function swapPatch(we, newExercise) {
+  const guidance = swapGuidance(we.weight_guidance, we.exercise, newExercise)
   return {
     exercise_id: newExercise.id,
+    ...(modalityOf(newExercise) === 'strength' &&
+    guidance !== String(we.weight_guidance ?? '').trim()
+      ? { weight_guidance: guidance }
+      : {}),
     notes: '',
     athlete_edits: mergeAthleteEdits(we.athlete_edits, {
       type: 'swap',
